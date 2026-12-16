@@ -33,7 +33,7 @@
 
 1. 在 GitHub 的儲存庫頁面：Settings → Pages → Source 選「GitHub Actions」。
 2. 之後每次推送到 `main`，Actions 會自動測試、建置並發布。
-3. 發布後的網址是 `https://<你的帳號>.github.io/bookkeeping-app/`。
+3. 發布後的網址是 `https://<你的帳號>.github.io/<儲存庫名稱>/`。
 
 ### 三、安裝到手機
 
