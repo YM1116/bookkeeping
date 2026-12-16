@@ -311,23 +311,81 @@ export const useAppStore = defineStore('app', () => {
     applyBootstrap(next)
   }
 
-  /** 帳戶、分類或子分類改名，並連動更新所有用到舊名稱的紀錄。 */
-  async function rename(params: {
+  interface RenameParams {
     kind: 'account' | 'category' | 'subcategory'
     from: string
     to: string
     type?: '支出' | '收入'
     category?: string
-  }): Promise<void> {
+  }
+
+  /**
+   * 把改名套用到一列資料上（交易、固定收支、快速輸入、預算、帳戶、分類都用這個）。
+   * 規則和 Apps Script 的 rename_ 一樣。有改到回傳新物件，沒改到回傳 null。
+   */
+  function renamed<T extends object>(row: T, p: RenameParams, options: { hasType: boolean; isAccount?: boolean }): T | null {
+    const r = { ...row } as Record<string, unknown>
+    let changed = false
+    const swap = (key: string) => {
+      if (r[key] === p.from) {
+        r[key] = p.to
+        changed = true
+      }
+    }
+    if (p.kind === 'account') {
+      swap('account')
+      swap('toAccount')
+      if (options.isAccount) swap('name')
+    } else {
+      if (options.hasType && r.type !== p.type) return null
+      if (p.kind === 'category') swap('category')
+      else if (r.category === p.category) swap('subcategory')
+    }
+    return changed ? (r as T) : null
+  }
+
+  /** 改名成功後，先在這台裝置上直接套用，畫面不用等下一次同步。 */
+  async function applyRenameLocally(p: RenameParams) {
+    const ledger = config.ledger
+    const mine = <T extends { ledger: string }>(rows: T[], options: { hasType: boolean; isAccount?: boolean }) =>
+      rows.map((row) => (row.ledger === ledger ? (renamed(row, p, options) ?? row) : row))
+
+    if (bootstrapCache) {
+      const next: Bootstrap = {
+        ...bootstrapCache,
+        accounts: mine(bootstrapCache.accounts, { hasType: false, isAccount: true }),
+        categories: p.kind === 'account' ? bootstrapCache.categories : mine(bootstrapCache.categories, { hasType: true }),
+        templates: mine(bootstrapCache.templates, { hasType: true }),
+        recurring: mine(bootstrapCache.recurring, { hasType: true }),
+        budgets:
+          p.kind === 'category' && p.type === '支出' ? mine(bootstrapCache.budgets, { hasType: false }) : bootstrapCache.budgets,
+      }
+      await db.kvSet(BOOTSTRAP_KEY, next)
+      applyBootstrap(next)
+    }
+    const now = new Date().toISOString()
+    for (const tx of await db.getTxs(ledger)) {
+      const next = renamed(tx, p, { hasType: true })
+      if (next) await db.putTx({ ...next, updatedAt: now }, false)
+    }
+    await loadLocalTxs()
+  }
+
+  /** 帳戶、分類或子分類改名，並連動更新所有用到舊名稱的紀錄。 */
+  async function rename(params: RenameParams): Promise<void> {
     requireEditable()
-    // 先把還沒送出的紀錄同步完：不然它們帶著舊名稱晚一步送到，舊名稱又會跑回來。
+    // 有還沒送出的紀錄時先同步完：不然它們帶著舊名稱晚一步送到，舊名稱又會跑回來。
     await waitIdle()
-    await sync()
-    await waitIdle()
-    if (pendingCount.value > 0) throw new Error('還有紀錄沒同步到 Sheet，請連上網路同步後再改名')
+    if (pendingCount.value > 0) {
+      await sync()
+      await waitIdle()
+      if (pendingCount.value > 0) throw new Error('還有紀錄沒同步到 Sheet，請連上網路同步後再改名')
+    }
     await call('rename', { ledger: config.ledger, ...params })
-    await sync({ full: true })
-    await waitIdle()
+    // Sheet 已經改好了。這台裝置直接套用同樣的修改，再讓背景同步去核對，不用等它。
+    // （背景只拉交易，不重抓清單：呼叫端可能緊接著要存清單，重抓會跟它搶先後。）
+    await applyRenameLocally(params)
+    void sync()
   }
 
   /** 立刻產生已到期的固定收支（平常由 Apps Script 每天凌晨自動執行）。回傳新增的筆數。 */

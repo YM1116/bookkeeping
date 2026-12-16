@@ -9,12 +9,14 @@ interface Config {
   ledger: string
   recorder: string
   theme: Theme
+  /** 各帳本上次記帳用的帳戶，下次記帳時預選 */
+  lastAccount: Record<string, string>
 }
 
 const KEY = 'bookkeeping.config'
 
 function load(): Config {
-  const defaults: Config = { apiUrl: '', token: '', ledger: '', recorder: '', theme: 'system' }
+  const defaults: Config = { apiUrl: '', token: '', ledger: '', recorder: '', theme: 'system', lastAccount: {} }
   try {
     return { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') }
   } catch {

@@ -4,6 +4,7 @@ import { computed, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { applyTheme, config, type Theme } from '../lib/config'
 import { timeLabel } from '../lib/format'
+import { install, promptInstall } from '../lib/install'
 import { useAppStore } from '../stores/app'
 
 const store = useAppStore()
@@ -146,6 +147,20 @@ const version = __APP_VERSION__
         <p class="small muted hint">直接在 Sheet 上改了資料後，按「立即同步」就會更新。</p>
       </section>
     </template>
+
+    <section v-if="!install.standalone" class="card">
+      <h2 class="section-title">安裝到主畫面</h2>
+      <template v-if="install.canPrompt">
+        <p class="small muted intro">安裝後會有自己的圖示，全螢幕開啟，沒有網路也能記帳。</p>
+        <button class="btn primary block" @click="promptInstall">安裝</button>
+      </template>
+      <p v-else-if="install.ios" class="small muted intro">
+        請用 Safari 開啟這個頁面，點下方的「分享」按鈕，再選「加入主畫面」。
+      </p>
+      <p v-else class="small muted intro">
+        在瀏覽器的選單裡選「安裝應用程式」或「加到主畫面」。如果已經安裝過，請直接從主畫面的圖示開啟。
+      </p>
+    </section>
 
     <section class="card">
       <h2 class="section-title">外觀</h2>

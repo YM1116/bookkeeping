@@ -12,7 +12,7 @@
 
 - `apps-script/Code.gs`：後端全部程式。使用者要手動貼到 Apps Script 編輯器並重新部署，所以改了這個檔案一定要在回覆中提醒。
 - `apps-script/test/`：`mock-env.mjs` 模擬 Google 服務；`backend.test.mjs` 是後端測試；`mock-server.mjs` 是本機模擬 API。
-- `src/lib/`：`types.ts`（對應 Sheet 欄位）、`api.ts`、`db.ts`（IndexedDB）、`config.ts`（localStorage 裡的連線設定）、`calc.ts`、`format.ts`。
+- `src/lib/`：`types.ts`（對應 Sheet 欄位）、`api.ts`、`db.ts`（IndexedDB）、`config.ts`（localStorage 裡的連線設定）、`calc.ts`、`format.ts`、`install.ts`（安裝到主畫面的狀態）。
 - `src/stores/app.ts`：全部狀態與同步邏輯。
 - `src/lib/stats.ts`：統計用的純函式（加總、分類排行、趨勢、期間比較、帳戶餘額）。
 - `src/components/`：`MonthBar.vue`（月份切換）、`TrendChart.vue`（每月收支長條圖）。
@@ -43,4 +43,6 @@
 1. 專案骨架、Apps Script、記帳與紀錄畫面、同步（已完成）
 2. 帳戶餘額、轉帳總覽、統計與期間比較、紀錄的月曆檢視與進階篩選（已完成）
 3. 固定收支、預算、分類／帳戶／快速輸入的管理畫面，帳戶依類型分組，改名連動更新（已完成）
-4. PWA 細節、安裝體驗、整體調整
+4. 安裝提示、離線狀態顯示、改名加速、記住上次的帳戶（已完成）
+
+第一階段到此完成。之後的需求先記進 `docs/FEATURES.md` 與 `docs/SPEC.md`，再實作。

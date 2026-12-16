@@ -3,6 +3,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { evaluate, isOperator } from '../lib/calc'
+import { config } from '../lib/config'
 import { money, today } from '../lib/format'
 import type { Template, Tx, TxType } from '../lib/types'
 import { useAppStore } from '../stores/app'
@@ -47,6 +48,12 @@ const subcategories = computed(() =>
 )
 const typeTemplates = computed(() => store.templates)
 
+/** 預設帳戶：這個帳本上次記帳用的那個（還存在的話），否則用第一個。 */
+function defaultAccount(): string {
+  const last = config.lastAccount[store.ledgerId]
+  return store.accounts.some((a) => a.name === last) ? last : (store.accounts[0]?.name ?? '')
+}
+
 // ---- 載入要修改或複製的紀錄 ----
 function reset() {
   type.value = '支出'
@@ -54,7 +61,7 @@ function reset() {
   date.value = today()
   category.value = ''
   subcategory.value = ''
-  account.value = store.accounts[0]?.name ?? ''
+  account.value = defaultAccount()
   toAccount.value = ''
   tags.value = ''
   note.value = ''
@@ -96,7 +103,7 @@ watch(
 watch(
   () => store.accounts,
   (list) => {
-    if (!account.value && list.length) account.value = list[0].name
+    if (!account.value && list.length) account.value = defaultAccount()
   },
 )
 
@@ -174,6 +181,7 @@ async function save() {
       },
       props.id,
     )
+    if (!isTransfer) config.lastAccount[store.ledgerId] = account.value
     if (editing.value) {
       await router.push({ name: 'records' })
     } else {

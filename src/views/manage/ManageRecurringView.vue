@@ -60,11 +60,13 @@ function submit() {
 }
 
 function toggle(item: Recurring) {
+  message.value = ''
   void run(() => store.saveList('recurring', store.recurring.map((r) => (r.id === item.id ? { ...r, enabled: !r.enabled } : r))))
 }
 
 function remove(item: Recurring) {
   if (!window.confirm(`確定刪除固定收支「${item.name}」？已經產生的紀錄不會被刪除。`)) return
+  message.value = ''
   void run(() => store.saveList('recurring', store.recurring.filter((r) => r.id !== item.id)))
 }
 

@@ -7,16 +7,20 @@ import { useAppStore } from './stores/app'
 const store = useAppStore()
 const route = useRoute()
 const ledgerMenuOpen = ref(false)
+const online = ref(navigator.onLine)
 
 const syncLabel = computed(() => {
   if (!store.connected) return '未連線'
   if (store.syncing) return '同步中…'
+  // 離線不是錯誤：紀錄會先留在裝置上，連上網路後自動補送。
+  if (!online.value) return store.pendingCount > 0 ? `離線・${store.pendingCount} 筆待同步` : '離線'
   if (store.syncError) return '同步失敗'
   if (store.pendingCount > 0) return `${store.pendingCount} 筆待同步`
   return '已同步'
 })
 
 const syncState = computed(() => {
+  if (!online.value) return 'busy'
   if (store.syncError) return 'error'
   if (store.syncing || store.pendingCount > 0) return 'busy'
   return 'ok'
@@ -32,17 +36,23 @@ function syncWhenVisible() {
   if (document.visibilityState === 'visible') void store.sync()
 }
 function syncWhenOnline() {
+  online.value = true
   void store.sync()
+}
+function markOffline() {
+  online.value = false
 }
 
 onMounted(() => {
   void store.init()
   document.addEventListener('visibilitychange', syncWhenVisible)
   window.addEventListener('online', syncWhenOnline)
+  window.addEventListener('offline', markOffline)
 })
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', syncWhenVisible)
   window.removeEventListener('online', syncWhenOnline)
+  window.removeEventListener('offline', markOffline)
 })
 
 const tabs = [
@@ -86,6 +96,7 @@ const tabs = [
 
     <main class="content" @click="ledgerMenuOpen = false">
       <RouterView v-if="store.ready" />
+      <p v-else class="empty">載入中…</p>
     </main>
 
     <nav class="tabbar" aria-label="主選單">
