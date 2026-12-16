@@ -42,3 +42,38 @@ export function timeLabel(iso: string): string {
   if (isNaN(d.getTime())) return ''
   return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
+
+/** 帶正負號的金額：+1,200、−300、0 */
+export function signed(n: number): string {
+  if (n > 0) return `+${money(n)}`
+  if (n < 0) return `−${money(-n)}`
+  return '0'
+}
+
+/** 負數用全形減號顯示：−1,200 */
+export function moneySigned(n: number): string {
+  return n < 0 ? `−${money(-n)}` : money(n)
+}
+
+/** 座標軸用的簡短寫法：一萬以上寫成「1.2萬」。 */
+export function compact(n: number): string {
+  if (Math.abs(n) >= 10000) return `${parseFloat((n / 10000).toFixed(1))}萬`
+  return money(n)
+}
+
+/** 2026-12 → 12月 */
+export function shortMonth(month: string): string {
+  return `${Number(month.split('-')[1])}月`
+}
+
+/** 某個月的第一天與最後一天（YYYY-MM-DD）。 */
+export function monthRange(month: string): { from: string; to: string } {
+  const [y, m] = month.split('-').map(Number)
+  const last = new Date(y, m, 0).getDate()
+  return { from: `${month}-01`, to: `${month}-${pad(last)}` }
+}
+
+/** 比例顯示成百分比：0.123 → 12% */
+export function percent(ratio: number): string {
+  return `${Math.round(ratio * 100)}%`
+}

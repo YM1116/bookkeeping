@@ -13,6 +13,10 @@
   --income: #1f7a4d;
   --transfer: #8a6417;
   --danger: #b3261e;
+  /* 圖表用色：收入藍、支出橘（已用色盲安全檢查工具驗證過這個組合）。 */
+  --series-income: #257de0;
+  --series-expense: #f47230;
+  --grid: #e7e4dc;
   --radius: 14px;
   --tabbar-h: 58px;
   color-scheme: light;
@@ -33,6 +37,9 @@
     --income: #6fd09a;
     --transfer: #e0b85a;
     --danger: #ff8a80;
+    --series-income: #338ced;
+    --series-expense: #e76624;
+    --grid: #2e312c;
     color-scheme: dark;
   }
 }
@@ -51,6 +58,9 @@
   --income: #6fd09a;
   --transfer: #e0b85a;
   --danger: #ff8a80;
+  --series-income: #338ced;
+  --series-expense: #e76624;
+  --grid: #2e312c;
   color-scheme: dark;
 }
 
@@ -228,4 +238,52 @@ button:disabled {
   padding: 40px 16px;
   text-align: center;
   color: var(--muted);
+}
+
+.month-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.month-bar .btn {
+  width: 44px;
+  padding: 0;
+  font-size: 1.3rem;
+}
+
+.toggle {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.toggle button {
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.toggle button.active {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 12%);
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.card-head .section-title {
+  margin: 0;
 }

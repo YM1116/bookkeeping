@@ -85,6 +85,8 @@ watch(
       fill(store.findTx(copy)!, false)
     } else {
       reset()
+      // 從帳戶畫面的「轉帳」按鈕過來時，網址會帶 ?type=轉帳。
+      if (TYPES.includes(route.query.type as TxType)) type.value = route.query.type as TxType
     }
   },
   { immediate: true },

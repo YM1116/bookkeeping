@@ -14,6 +14,8 @@
 - `apps-script/test/`：`mock-env.mjs` 模擬 Google 服務；`backend.test.mjs` 是後端測試；`mock-server.mjs` 是本機模擬 API。
 - `src/lib/`：`types.ts`（對應 Sheet 欄位）、`api.ts`、`db.ts`（IndexedDB）、`config.ts`（localStorage 裡的連線設定）、`calc.ts`、`format.ts`。
 - `src/stores/app.ts`：全部狀態與同步邏輯。
+- `src/lib/stats.ts`：統計用的純函式（加總、分類排行、趨勢、期間比較、帳戶餘額）。
+- `src/components/`：`MonthBar.vue`（月份切換）、`TrendChart.vue`（每月收支長條圖）。
 - `src/views/`：五個畫面。
 
 ## 指令
@@ -33,10 +35,11 @@
 - 介面文字、註解、提交訊息都用繁體中文（台灣用語）。
 - 使用者正在學 Vue：在關鍵的寫法旁加上說明「為什麼這樣寫」的註解，並在回覆中解釋。
 - 每次完成一個里程碑，在回覆附上使用者要在手機上驗證的測試清單。
+- 圖表不使用套件，用 HTML／CSS 自製。顏色用 `styles.css` 的 `--series-income`（藍）與 `--series-expense`（橘），這組已通過色盲安全檢查；每張圖都要有圖例與可展開的數字表格。
 
 ## 里程碑
 
 1. 專案骨架、Apps Script、記帳與紀錄畫面、同步（已完成）
-2. 帳戶餘額、轉帳總覽、統計與期間比較、紀錄的月曆檢視與進階篩選
+2. 帳戶餘額、轉帳總覽、統計與期間比較、紀錄的月曆檢視與進階篩選（已完成）
 3. 固定收支、預算、分類／帳戶／快速輸入的管理畫面
 4. PWA 細節、安裝體驗、整體調整
