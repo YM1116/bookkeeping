@@ -1,10 +1,11 @@
 <script setup lang="ts">
 // 外框：上方的帳本切換與同步狀態、中間的畫面（RouterView）、底部導覽列。
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { RouterLink, RouterView } from 'vue-router'
+import { RouterLink, RouterView, useRoute } from 'vue-router'
 import { useAppStore } from './stores/app'
 
 const store = useAppStore()
+const route = useRoute()
 const ledgerMenuOpen = ref(false)
 
 const syncLabel = computed(() => {
@@ -88,7 +89,13 @@ const tabs = [
     </main>
 
     <nav class="tabbar" aria-label="主選單">
-      <RouterLink v-for="tab in tabs" :key="tab.to" :to="tab.to" class="tab">
+      <RouterLink
+        v-for="tab in tabs"
+        :key="tab.to"
+        :to="tab.to"
+        class="tab"
+        :class="{ current: tab.to === '/settings' && route.path.startsWith('/manage') }"
+      >
         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
           <path :d="tab.icon" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
@@ -220,7 +227,8 @@ const tabs = [
   text-decoration: none;
 }
 
-.tab.router-link-exact-active {
+.tab.router-link-exact-active,
+.tab.current {
   color: var(--accent);
   font-weight: 600;
 }

@@ -60,6 +60,46 @@ export interface Template {
   order: number | null
 }
 
+export interface Recurring {
+  ledger: string
+  id: string
+  name: string
+  type: TxType
+  amount: number | null
+  category: string
+  subcategory: string
+  account: string
+  toAccount: string
+  cycle: '每週' | '每月' | '每年'
+  day: number | null // 每月幾號；每週與每年依開始日，不使用這一欄
+  startDate: string
+  endDate: string
+  lastRun: string // 由 Apps Script 填寫
+  enabled: boolean
+}
+
+export interface Budget {
+  ledger: string
+  category: string
+  monthlyBudget: number | null
+}
+
+export interface Setting {
+  ledger: string
+  key: string
+  value: unknown
+}
+
+/** 可以整批儲存的清單名稱，對應 Apps Script 的 SAVABLE_LISTS。 */
+export interface Lists {
+  accounts: Account
+  categories: Category
+  templates: Template
+  recurring: Recurring
+  budgets: Budget
+  settings: Setting
+}
+
 export type Role = 'edit' | 'read'
 
 export interface Bootstrap {
@@ -68,9 +108,9 @@ export interface Bootstrap {
   accounts: Account[]
   categories: Category[]
   templates: Template[]
-  recurring: Record<string, unknown>[]
-  budgets: Record<string, unknown>[]
-  settings: Record<string, unknown>[]
+  recurring: Recurring[]
+  budgets: Budget[]
+  settings: Setting[]
 }
 
 /** 記帳表單送出的內容；其餘欄位（帳本、時間、記錄人）由 store 補上。 */

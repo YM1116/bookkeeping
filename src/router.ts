@@ -16,6 +16,12 @@ export const router = createRouter({
     { path: '/stats', name: 'stats', component: StatsView },
     { path: '/accounts', name: 'accounts', component: AccountsView },
     { path: '/settings', name: 'settings', component: SettingsView },
+    // 管理畫面用到時才載入（動態 import），不會拖慢 App 一開始的啟動。
+    { path: '/manage/accounts', name: 'manage-accounts', component: () => import('./views/manage/ManageAccountsView.vue') },
+    { path: '/manage/categories', name: 'manage-categories', component: () => import('./views/manage/ManageCategoriesView.vue') },
+    { path: '/manage/templates', name: 'manage-templates', component: () => import('./views/manage/ManageTemplatesView.vue') },
+    { path: '/manage/recurring', name: 'manage-recurring', component: () => import('./views/manage/ManageRecurringView.vue') },
+    { path: '/manage/budgets', name: 'manage-budgets', component: () => import('./views/manage/ManageBudgetsView.vue') },
   ],
 })
 

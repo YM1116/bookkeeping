@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 設定畫面：連線、帳本、記錄人、同步、外觀。
 import { computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import { applyTheme, config, type Theme } from '../lib/config'
 import { timeLabel } from '../lib/format'
 import { useAppStore } from '../stores/app'
@@ -101,6 +101,18 @@ const version = __APP_VERSION__
         <p class="small muted hint">權限：{{ store.readOnly ? '唯讀' : '可讀寫' }}</p>
       </section>
 
+      <section v-if="!store.readOnly" class="card">
+        <h2 class="section-title">管理</h2>
+        <nav class="manage">
+          <RouterLink :to="{ name: 'manage-accounts' }">帳戶<span aria-hidden="true">›</span></RouterLink>
+          <RouterLink :to="{ name: 'manage-categories' }">分類<span aria-hidden="true">›</span></RouterLink>
+          <RouterLink :to="{ name: 'manage-templates' }">快速輸入<span aria-hidden="true">›</span></RouterLink>
+          <RouterLink :to="{ name: 'manage-recurring' }">固定收支<span aria-hidden="true">›</span></RouterLink>
+          <RouterLink :to="{ name: 'manage-budgets' }">預算<span aria-hidden="true">›</span></RouterLink>
+        </nav>
+        <p class="small muted hint">這些設定需要連線才能修改，改完會直接寫進 Sheet。</p>
+      </section>
+
       <section class="card">
         <h2 class="section-title">記錄人</h2>
         <label class="field">
@@ -131,7 +143,7 @@ const version = __APP_VERSION__
           <button class="btn" :disabled="store.syncing" @click="store.sync({ full: true })">立即同步</button>
           <button class="btn" :disabled="store.syncing" @click="reload">重新載入</button>
         </div>
-        <p class="small muted hint">在 Sheet 上改了分類或帳戶後，按「立即同步」就會更新。</p>
+        <p class="small muted hint">直接在 Sheet 上改了資料後，按「立即同步」就會更新。</p>
       </section>
     </template>
 
@@ -200,6 +212,29 @@ const version = __APP_VERSION__
 
 .buttons .btn {
   flex: 1;
+}
+
+.manage {
+  display: flex;
+  flex-direction: column;
+}
+
+.manage a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 46px;
+  color: inherit;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.manage a + a {
+  border-top: 1px solid var(--line);
+}
+
+.manage a span {
+  color: var(--muted);
 }
 
 .version {

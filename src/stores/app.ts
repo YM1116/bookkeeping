@@ -7,7 +7,7 @@ import { computed, ref } from 'vue'
 import { call } from '../lib/api'
 import { config } from '../lib/config'
 import * as db from '../lib/db'
-import type { Account, Bootstrap, Category, Ledger, Role, Template, Tx, TxInput } from '../lib/types'
+import type { Account, Bootstrap, Budget, Category, Ledger, Lists, Recurring, Role, Setting, Template, Tx, TxInput } from '../lib/types'
 
 const BOOTSTRAP_KEY = 'bootstrap'
 const cursorKey = (ledger: string) => `cursor:${ledger}`
@@ -54,6 +54,10 @@ export const useAppStore = defineStore('app', () => {
   const allAccounts = ref<Account[]>([])
   const allCategories = ref<Category[]>([])
   const allTemplates = ref<Template[]>([])
+  const allRecurring = ref<Recurring[]>([])
+  const allBudgets = ref<Budget[]>([])
+  const allSettings = ref<Setting[]>([])
+  let bootstrapCache: Bootstrap | null = null // 最近一次的 bootstrap，儲存清單後要更新它的快取
   const allTxs = ref<Tx[]>([]) // 目前帳本的全部交易（含已刪除）
   const pendingCount = ref(0)
   const syncing = ref(false)
@@ -67,14 +71,29 @@ export const useAppStore = defineStore('app', () => {
   const ledgerId = computed(() => config.ledger)
   const currentLedger = computed(() => ledgers.value.find((l) => l.id === config.ledger))
 
-  const accounts = computed(() =>
-    allAccounts.value.filter((a) => a.ledger === config.ledger && !a.archived).sort(byOrder),
-  )
+  /** 這個帳本的全部帳戶（含停用的），管理畫面用。 */
+  const accountsAll = computed(() => allAccounts.value.filter((a) => a.ledger === config.ledger).sort(byOrder))
+  const accounts = computed(() => accountsAll.value.filter((a) => !a.archived))
   const categories = computed(() =>
     allCategories.value.filter((c) => c.ledger === config.ledger && !c.archived).sort(byOrder),
   )
   const templates = computed(() =>
     allTemplates.value.filter((t) => t.ledger === config.ledger).sort(byOrder),
+  )
+  const recurring = computed(() => allRecurring.value.filter((r) => r.ledger === config.ledger))
+  /** 各分類的每月預算，鍵是分類名稱。 */
+  const budgets = computed(
+    () =>
+      new Map(
+        allBudgets.value
+          .filter((b) => b.ledger === config.ledger && b.monthlyBudget)
+          .map((b) => [b.category, b.monthlyBudget as number]),
+      ),
+  )
+  const ledgerSettings = computed(() => allSettings.value.filter((s) => s.ledger === config.ledger))
+  /** 每月總預算；沒設定時是 0。 */
+  const monthlyBudget = computed(
+    () => Number(ledgerSettings.value.find((s) => s.key === 'monthlyBudget')?.value) || 0,
   )
   /** 未刪除的交易，新的在前。 */
   const txs = computed(() =>
@@ -85,11 +104,15 @@ export const useAppStore = defineStore('app', () => {
 
   // ---- 內部工具 ----
   function applyBootstrap(data: Bootstrap) {
+    bootstrapCache = data
     role.value = data.role
     ledgers.value = data.ledgers
     allAccounts.value = data.accounts
     allCategories.value = data.categories
     allTemplates.value = data.templates
+    allRecurring.value = data.recurring ?? []
+    allBudgets.value = data.budgets ?? []
+    allSettings.value = data.settings ?? []
     if (!data.ledgers.some((l) => l.id === config.ledger)) {
       config.ledger = data.ledgers[0]?.id ?? ''
     }
@@ -262,13 +285,70 @@ export const useAppStore = defineStore('app', () => {
     await writeTx({ ...existing, deleted: true, updatedAt: new Date().toISOString() })
   }
 
+  // ---- 清單管理（帳戶、分類、快速輸入、固定收支、預算、設定）----
+  // 這些操作直接呼叫 API，需要網路；不像記帳可以離線。清單很少改，這樣做邏輯最單純。
+
+  function requireEditable() {
+    if (readOnly.value) throw new Error('這把密鑰是唯讀的，不能修改')
+    if (!config.ledger) throw new Error('尚未選擇帳本')
+  }
+
+  /** 等目前的同步跑完。 */
+  async function waitIdle() {
+    while (syncing.value) await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+
+  /** 用 rows 取代目前帳本在某張清單的全部內容。 */
+  async function saveList<K extends keyof Lists>(list: K, rows: Omit<Lists[K], 'ledger'>[]): Promise<void> {
+    requireEditable()
+    const ledger = config.ledger
+    const data = await call<{ rows: Lists[K][] }>('saveList', { ledger, list, rows })
+    if (!bootstrapCache) return
+    // 其他帳本的列保留，目前帳本的列換成伺服器回傳的結果。
+    const others = (bootstrapCache[list] as Lists[K][]).filter((row) => row.ledger !== ledger)
+    const next = { ...bootstrapCache, [list]: [...others, ...data.rows] } as Bootstrap
+    await db.kvSet(BOOTSTRAP_KEY, next)
+    applyBootstrap(next)
+  }
+
+  /** 帳戶、分類或子分類改名，並連動更新所有用到舊名稱的紀錄。 */
+  async function rename(params: {
+    kind: 'account' | 'category' | 'subcategory'
+    from: string
+    to: string
+    type?: '支出' | '收入'
+    category?: string
+  }): Promise<void> {
+    requireEditable()
+    // 先把還沒送出的紀錄同步完：不然它們帶著舊名稱晚一步送到，舊名稱又會跑回來。
+    await waitIdle()
+    await sync()
+    await waitIdle()
+    if (pendingCount.value > 0) throw new Error('還有紀錄沒同步到 Sheet，請連上網路同步後再改名')
+    await call('rename', { ledger: config.ledger, ...params })
+    await sync({ full: true })
+    await waitIdle()
+  }
+
+  /** 立刻產生已到期的固定收支（平常由 Apps Script 每天凌晨自動執行）。回傳新增的筆數。 */
+  async function runRecurringNow(): Promise<number> {
+    requireEditable()
+    const data = await call<{ created: number }>('runRecurring', { ledger: config.ledger })
+    await waitIdle()
+    await sync({ full: true })
+    await waitIdle()
+    return data.created
+  }
+
   function findTx(id: string): Tx | undefined {
     return allTxs.value.find((t) => t.id === id && !t.deleted)
   }
 
   return {
     ready, role, ledgers, pendingCount, syncing, syncError, lastSyncAt,
-    connected, readOnly, ledgerId, currentLedger, accounts, categories, templates, txs,
+    connected, readOnly, ledgerId, currentLedger, accounts, accountsAll, categories, templates, txs,
+    recurring, budgets, monthlyBudget, ledgerSettings,
     init, sync, connect, reloadAll, switchLedger, saveTx, removeTx, findTx,
+    saveList, rename, runRecurringNow,
   }
 })

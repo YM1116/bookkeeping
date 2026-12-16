@@ -12,6 +12,18 @@ const router = useRouter()
 // 餘額不存在 Sheet 上，而是每次用「初始餘額＋所有交易」算出來。
 const balances = computed(() => accountBalances(store.accounts, store.txs))
 const total = computed(() => [...balances.value.values()].reduce((sum, value) => sum + value, 0))
+// 依類型分組（現金、銀行、信用卡…），每組算小計。
+const groups = computed(() => {
+  const kinds = [...new Set(store.accounts.map((a) => a.kind))]
+  return kinds.map((kind) => {
+    const accounts = store.accounts.filter((a) => a.kind === kind)
+    return {
+      kind,
+      accounts,
+      subtotal: accounts.reduce((sum, a) => sum + (balances.value.get(a.name) ?? 0), 0),
+    }
+  })
+})
 const transfers = computed(() => store.txs.filter((tx) => tx.type === '轉帳').slice(0, 10))
 </script>
 
@@ -22,22 +34,25 @@ const transfers = computed(() => store.txs.filter((tx) => tx.type === '轉帳').
       <strong>{{ moneySigned(total) }}</strong>
     </div>
 
-    <ul class="card list">
-      <li v-for="account in store.accounts" :key="account.id">
-        <button class="row" @click="router.push({ name: 'records', query: { account: account.name } })">
-          <span class="text">
+    <section v-for="group in groups" :key="group.kind" class="kind">
+      <header>
+        <h2 class="section-title">{{ group.kind }}</h2>
+        <span v-if="group.accounts.length > 1" class="num small muted">小計 {{ moneySigned(group.subtotal) }}</span>
+      </header>
+      <ul class="card list">
+        <li v-for="account in group.accounts" :key="account.id">
+          <button class="row" @click="router.push({ name: 'records', query: { account: account.name } })">
             <span class="name">{{ account.name }}</span>
-            <span class="small muted">{{ account.kind }}</span>
-          </span>
-          <span class="num balance" :class="{ negative: (balances.get(account.name) ?? 0) < 0 }">
-            {{ moneySigned(balances.get(account.name) ?? 0) }}
-          </span>
-        </button>
-      </li>
-    </ul>
-    <p v-if="!store.accounts.length" class="empty">還沒有帳戶，請先同步或到 Sheet 的「帳戶」工作表新增。</p>
+            <span class="num balance" :class="{ negative: (balances.get(account.name) ?? 0) < 0 }">
+              {{ moneySigned(balances.get(account.name) ?? 0) }}
+            </span>
+          </button>
+        </li>
+      </ul>
+    </section>
+    <p v-if="!store.accounts.length" class="empty">還沒有帳戶，請到「設定 → 管理 → 帳戶」新增。</p>
     <p class="small muted hint">
-      餘額＝初始餘額＋收入−支出−轉出＋轉入。初始餘額請在 Sheet 的「帳戶」工作表填寫，填完按右上角同步。點帳戶可以看它的紀錄。
+      餘額＝初始餘額＋收入−支出−轉出＋轉入。點帳戶可以看它的紀錄；新增帳戶或改初始餘額請到「設定 → 管理 → 帳戶」。
     </p>
 
     <button v-if="!store.readOnly" class="btn primary block" @click="router.push({ name: 'add', query: { type: '轉帳' } })">
@@ -69,6 +84,25 @@ const transfers = computed(() => store.txs.filter((tx) => tx.type === '轉帳').
 .total strong {
   font-size: 1.9rem;
   line-height: 1.2;
+}
+
+.kind + .kind {
+  margin-top: 14px;
+}
+
+.kind header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 0 4px 6px;
+}
+
+.kind .section-title {
+  margin: 0;
+}
+
+.kind .row {
+  min-height: 50px;
 }
 
 .list {

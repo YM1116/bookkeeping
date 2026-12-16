@@ -28,6 +28,14 @@ const tiles = computed(() => [
 const categories = computed(() => categoryTotals(monthTxs.value, breakdownType.value))
 const largest = computed(() => categories.value[0]?.amount ?? 0)
 
+// 預算進度：總預算一列，加上有設定預算的各分類。
+const budgetRows = computed(() => {
+  const spentBy = new Map(categoryTotals(monthTxs.value, '支出').map((c) => [c.category, c.amount]))
+  const rows = [...store.budgets].map(([name, budget]) => ({ name, budget, spent: spentBy.get(name) ?? 0 }))
+  if (store.monthlyBudget) rows.unshift({ name: '總預算', budget: store.monthlyBudget, spent: summary.value.expense })
+  return rows.map((row) => ({ ...row, left: row.budget - row.spent, ratio: Math.min(row.spent / row.budget, 1) }))
+})
+
 const trend = computed(() => monthlyTrend(store.txs, month.value, 6))
 
 // 期間比較：「本月 vs 上月」或「今年累計 vs 去年同期」（都算到選定月份的月底）。
@@ -67,6 +75,21 @@ function arrow(diff: number): string {
         <span class="small muted delta">較上月 {{ arrow(tile.diff) }}{{ money(Math.abs(tile.diff)) }}</span>
       </div>
     </div>
+
+    <section v-if="budgetRows.length" class="card">
+      <div class="card-head"><h2 class="section-title">預算</h2></div>
+      <ul class="budgets">
+        <li v-for="row in budgetRows" :key="row.name" :class="{ over: row.left < 0 }">
+          <span class="line">
+            <span class="name">{{ row.name }}</span>
+            <span class="num">{{ money(row.spent) }}<span class="muted"> ／ {{ money(row.budget) }}</span></span>
+          </span>
+          <span class="track"><span class="fill" :style="{ width: `${row.ratio * 100}%` }"></span></span>
+          <!-- 超支不只靠顏色：同時有警示符號與文字。 -->
+          <span class="small status">{{ row.left < 0 ? `⚠ 超支 ${money(-row.left)}` : `剩 ${money(row.left)}（已用 ${percent(row.spent / row.budget)}）` }}</span>
+        </li>
+      </ul>
+    </section>
 
     <section class="card">
       <div class="card-head">
@@ -172,6 +195,46 @@ function arrow(diff: number): string {
 
 .none {
   margin: 0;
+}
+
+.budgets {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.budgets li + li {
+  margin-top: 14px;
+}
+
+.budgets .line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.budgets .name {
+  font-weight: 600;
+}
+
+.budgets .fill {
+  background: var(--accent);
+}
+
+.budgets .status {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+}
+
+.budgets .over .fill {
+  background: var(--danger);
+}
+
+.budgets .over .status {
+  color: var(--danger);
+  font-weight: 600;
 }
 
 .ranks,

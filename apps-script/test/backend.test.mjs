@@ -177,3 +177,158 @@ test('onEdit：在 Sheet 手動新增的列會補上編號與時間', () => {
   const rows = env.call({ token: env.keyFor('擁有者密鑰'), action: 'pull', ledger: 'personal' }).data.rows;
   assert.equal(rows.length, 1);
 });
+
+// ---- 里程碑 3：改名連動、固定收支 ----
+
+const localToday = () => new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+const addDays = (ymd, n) => {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+};
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 5)); // 讓前後兩次寫入的時間戳記不同
+
+test('rename 帳戶：交易、固定收支、快速輸入、帳戶清單一起更新，其他帳本不受影響', async () => {
+  const env = makeEnv();
+  env.sandbox.setup();
+  const token = env.keyFor('擁有者密鑰');
+  env.call({ token, action: 'push', ledger: 'personal', changes: [
+    tx('a1', { account: '銀行' }),
+    tx('a2', { type: '轉帳', category: '', subcategory: '', account: '現金', toAccount: '銀行' }),
+    tx('a3', { account: '現金' }),
+  ] });
+  env.call({ token, action: 'push', ledger: 'family', changes: [tx('f1', { account: '銀行' })] });
+  env.call({ token, action: 'saveList', ledger: 'personal', list: 'templates', rows: [{ id: 't1', name: '早餐', type: '支出', amount: 65, category: '飲食', subcategory: '早餐', account: '銀行', note: '', order: 1 }] });
+  await tick();
+  const before = env.call({ token, action: 'pull', ledger: 'personal' }).data.cursor;
+  await tick();
+
+  const res = env.call({ token, action: 'rename', ledger: 'personal', kind: 'account', from: '銀行', to: '玉山銀' });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.changed, 2);
+
+  const rows = env.call({ token, action: 'pull', ledger: 'personal' }).data.rows;
+  assert.equal(rows.find((r) => r.id === 'a1').account, '玉山銀');
+  assert.equal(rows.find((r) => r.id === 'a2').toAccount, '玉山銀');
+  assert.equal(rows.find((r) => r.id === 'a2').account, '現金');
+  assert.equal(rows.find((r) => r.id === 'a1').date, '2026-12-16', '日期不能因為整列寫回而跑掉');
+  // 只有被改到的列會出現在增量同步裡
+  const delta = env.call({ token, action: 'pull', ledger: 'personal', since: before }).data.rows;
+  assert.deepEqual(delta.map((r) => r.id).sort(), ['a1', 'a2']);
+
+  const boot = env.call({ token, action: 'bootstrap' }).data;
+  assert.deepEqual(boot.accounts.filter((a) => a.ledger === 'personal').map((a) => a.name), ['現金', '玉山銀', '信用卡']);
+  assert.ok(boot.accounts.some((a) => a.ledger === 'family' && a.name === '銀行'), '家庭帳本的帳戶不應被改名');
+  assert.equal(boot.templates[0].account, '玉山銀');
+  assert.equal(boot.templates[0].name, '早餐', '快速輸入自己的名稱不應被動到');
+  assert.equal(env.call({ token, action: 'pull', ledger: 'family' }).data.rows[0].account, '銀行');
+});
+
+test('rename 分類與子分類：只改同類型；新名稱重複時拒絕', () => {
+  const env = makeEnv();
+  env.sandbox.setup();
+  const token = env.keyFor('擁有者密鑰');
+  env.call({ token, action: 'push', ledger: 'personal', changes: [
+    tx('a1', { category: '其他', subcategory: '' }),
+    tx('a2', { type: '收入', category: '其他', subcategory: '' }),
+    tx('a3', { category: '飲食', subcategory: '早餐' }),
+  ] });
+  env.call({ token, action: 'saveList', ledger: 'personal', list: 'budgets', rows: [{ category: '其他', monthlyBudget: 1000 }] });
+
+  assert.equal(env.call({ token, action: 'rename', ledger: 'personal', kind: 'category', type: '支出', from: '其他', to: '飲食' }).ok, false);
+  assert.equal(env.call({ token, action: 'rename', ledger: 'personal', kind: 'category', type: '支出', from: '其他', to: '雜支' }).ok, true);
+  let rows = env.call({ token, action: 'pull', ledger: 'personal' }).data.rows;
+  assert.equal(rows.find((r) => r.id === 'a1').category, '雜支');
+  assert.equal(rows.find((r) => r.id === 'a2').category, '其他', '收入的同名分類不應被改');
+  let boot = env.call({ token, action: 'bootstrap' }).data;
+  assert.equal(boot.budgets[0].category, '雜支');
+  assert.ok(boot.categories.some((c) => c.ledger === 'personal' && c.type === '支出' && c.category === '雜支'));
+  assert.ok(boot.categories.some((c) => c.ledger === 'personal' && c.type === '收入' && c.category === '其他'));
+
+  assert.equal(env.call({ token, action: 'rename', ledger: 'personal', kind: 'subcategory', type: '支出', category: '飲食', from: '早餐', to: '早午餐' }).ok, true);
+  rows = env.call({ token, action: 'pull', ledger: 'personal' }).data.rows;
+  assert.equal(rows.find((r) => r.id === 'a3').subcategory, '早午餐');
+  boot = env.call({ token, action: 'bootstrap' }).data;
+  assert.ok(boot.categories.some((c) => c.ledger === 'personal' && c.category === '飲食' && c.subcategory === '早午餐'));
+  assert.ok(boot.categories.some((c) => c.ledger === 'family' && c.category === '飲食' && c.subcategory === '早餐'));
+});
+
+test('rename 與 runRecurring 都受帳本與唯讀權限限制', () => {
+  const env = makeEnv();
+  env.sandbox.setup();
+  const family = env.keyFor('家庭編輯密鑰');
+  const ro = env.keyFor('家庭唯讀密鑰');
+  assert.equal(env.call({ token: family, action: 'rename', ledger: 'personal', kind: 'account', from: '銀行', to: 'X' }).ok, false);
+  assert.equal(env.call({ token: ro, action: 'rename', ledger: 'family', kind: 'account', from: '銀行', to: 'X' }).ok, false);
+  assert.equal(env.call({ token: family, action: 'runRecurring', ledger: 'personal' }).ok, false);
+  assert.equal(env.call({ token: ro, action: 'runRecurring', ledger: 'family' }).ok, false);
+  assert.equal(env.call({ token: family, action: 'runRecurring', ledger: 'family' }).ok, true);
+});
+
+test('setup 會建立每日觸發器，而且只建立一個', () => {
+  const env = makeEnv();
+  env.sandbox.setup();
+  env.sandbox.setup();
+  assert.deepEqual(env.triggers, ['runRecurringDaily']);
+});
+
+test('固定收支：補上所有到期的日期，重複執行不會重複新增', () => {
+  const env = makeEnv();
+  env.sandbox.setup();
+  const token = env.keyFor('擁有者密鑰');
+  const today = localToday();
+  const rec = (extra) => ({ id: 'r1', name: '週訂閱', type: '支出', amount: 100, category: '娛樂', subcategory: '訂閱', account: '信用卡', toAccount: '', cycle: '每週', day: null, startDate: addDays(today, -21), endDate: '', lastRun: '', enabled: true, ...extra });
+  env.call({ token, action: 'saveList', ledger: 'personal', list: 'recurring', rows: [
+    rec({}),
+    rec({ id: 'r2', name: '停用的', enabled: false }),
+    rec({ id: 'r3', name: '還沒開始', startDate: addDays(today, 3) }),
+    rec({ id: 'r4', name: '已結束', startDate: addDays(today, -21), endDate: addDays(today, -10) }),
+    rec({ id: 'r5', name: '轉存', type: '轉帳', category: '', subcategory: '', account: '銀行', toAccount: '現金', startDate: today }),
+  ] });
+
+  const first = env.sandbox.runRecurring();
+  // r1：-21、-14、-7、0 共 4 筆；r4：-21、-14 共 2 筆；r5：今天 1 筆
+  assert.equal(first.created, 7);
+  assert.equal(env.sandbox.runRecurring().created, 0);
+
+  const rows = env.call({ token, action: 'pull', ledger: 'personal' }).data.rows;
+  const r1 = rows.filter((r) => r.id.startsWith('rec-r1-')).map((r) => r.date).sort();
+  assert.deepEqual(r1, [-21, -14, -7, 0].map((n) => addDays(today, n)));
+  assert.ok(rows.every((r) => r.source === '固定收支' && r.ledger === 'personal'));
+  const transfer = rows.find((r) => r.id.startsWith('rec-r5-'));
+  assert.equal(transfer.toAccount, '現金');
+  assert.equal(transfer.category, '');
+  assert.equal(rows.find((r) => r.id.startsWith('rec-r1-')).note, '週訂閱');
+
+  const boot = env.call({ token, action: 'bootstrap' }).data.recurring;
+  assert.equal(boot.find((r) => r.id === 'r1').lastRun, today);
+  assert.equal(boot.find((r) => r.id === 'r2').lastRun, '');
+});
+
+test('固定收支：每月的「日」超過月底時用月底；每年依開始日', () => {
+  const env = makeEnv();
+  env.sandbox.setup();
+  const due = env.sandbox.dueDates_;
+  assert.deepEqual([...due({ cycle: '每月', day: 31, startDate: '2026-01-31', lastRun: '' }, '2026-04-30')],
+    ['2026-01-31', '2026-02-28', '2026-03-31', '2026-04-30']);
+  assert.deepEqual([...due({ cycle: '每月', day: 5, startDate: '2026-01-20', lastRun: '' }, '2026-03-10')],
+    ['2026-02-05', '2026-03-05'], '開始日之前的日期不算');
+  assert.deepEqual([...due({ cycle: '每月', day: 5, startDate: '2026-01-01', lastRun: '2026-02-05' }, '2026-04-04')],
+    ['2026-03-05']);
+  assert.deepEqual([...due({ cycle: '每年', day: null, startDate: '2024-02-29', lastRun: '' }, '2026-12-31')],
+    ['2024-02-29', '2025-02-28', '2026-02-28']);
+});
+
+test('固定收支：只處理指定帳本時，不會動到其他帳本', () => {
+  const env = makeEnv();
+  env.sandbox.setup();
+  const token = env.keyFor('擁有者密鑰');
+  const today = localToday();
+  const row = { id: 'p1', name: '房租', type: '支出', amount: 18000, category: '居家', subcategory: '房租', account: '銀行', toAccount: '', cycle: '每月', day: Number(today.slice(8)), startDate: today, endDate: '', lastRun: '', enabled: true };
+  env.call({ token, action: 'saveList', ledger: 'personal', list: 'recurring', rows: [row] });
+  env.call({ token, action: 'saveList', ledger: 'family', list: 'recurring', rows: [{ ...row, id: 'f1' }] });
+  const res = env.call({ token: env.keyFor('家庭編輯密鑰'), action: 'runRecurring', ledger: 'family' });
+  assert.equal(res.data.created, 1);
+  assert.equal(env.call({ token, action: 'pull', ledger: 'personal' }).data.rows.length, 0);
+  assert.equal(env.call({ token, action: 'pull', ledger: 'family' }).data.rows.length, 1);
+});

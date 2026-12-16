@@ -7,6 +7,9 @@
  *
  * 規格見 docs/SPEC.md。所有請求都是 POST，內容為 JSON 字串：
  *   { token, action, ...參數 }  →  { ok, data, serverTime } 或 { ok:false, error }
+ *
+ * 更新這個檔案後：貼上新內容並儲存，再執行一次 setup()（會補上新的觸發器，不會動到資料），
+ * 然後「部署 → 管理部署作業 → 編輯 → 新版本」。
  */
 
 // ---------------------------------------------------------------------------
@@ -105,6 +108,11 @@ function handle_(req, key) {
     case 'pull': return pull_(req, key);
     case 'push': return push_(req, key);
     case 'saveList': return saveList_(req, key);
+    case 'rename': return rename_(req, key);
+    case 'runRecurring':
+      requireEdit_(key);
+      requireLedger_(key, req.ledger);
+      return runRecurring(req.ledger);
     default: throw new Error('未知的動作：' + req.action);
   }
 }
@@ -274,6 +282,220 @@ function saveList_(req, key) {
     };
   } finally {
     lock.releaseLock();
+  }
+}
+
+/**
+ * 改名並連動更新：帳戶、分類或子分類改名時，把該帳本的交易、固定收支、快速輸入、預算裡的舊名稱一起換掉。
+ * 參數：kind（account｜category｜subcategory）、from、to；分類與子分類要帶 type（支出｜收入），子分類再帶 category。
+ */
+function rename_(req, key) {
+  requireEdit_(key);
+  requireLedger_(key, req.ledger);
+  var kind = req.kind;
+  var from = String(req.from || '').trim();
+  var to = String(req.to || '').trim();
+  if (['account', 'category', 'subcategory'].indexOf(kind) < 0) throw new Error('不支援的改名種類：' + kind);
+  if (!from || !to) throw new Error('缺少原名稱或新名稱');
+  if (kind !== 'account' && ['支出', '收入'].indexOf(req.type) < 0) throw new Error('缺少 type 參數');
+  if (kind === 'subcategory' && !req.category) throw new Error('缺少 category 參數');
+  if (from === to) return { changed: 0 };
+
+  var ledger = req.ledger;
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    // 新名稱不能和同帳本裡現有的重複，否則兩者的紀錄會混在一起分不開。
+    var listDef = kind === 'account' ? SHEETS.accounts : SHEETS.categories;
+    var clash = readTable_(listDef).rows.some(function (r) {
+      if (r.ledger !== ledger) return false;
+      if (kind === 'account') return r.name === to;
+      if (kind === 'category') return r.type === req.type && r.category === to;
+      return r.type === req.type && r.category === req.category && r.subcategory === to;
+    });
+    if (clash) throw new Error('已經有同名的項目：' + to);
+
+    var now = new Date().toISOString();
+    // 依改名種類決定「一列要怎麼改」。回傳 true 代表這列有變動。
+    var apply = function (r, hasType) {
+      if (r.ledger !== ledger) return false;
+      var changed = false;
+      if (kind === 'account') {
+        if (r.account === from) { r.account = to; changed = true; }
+        if (r.toAccount === from) { r.toAccount = to; changed = true; }
+        if (r.name === from && r.kind !== undefined) { r.name = to; changed = true; }
+        return changed;
+      }
+      if (hasType && r.type !== req.type) return false;
+      if (kind === 'category') {
+        if (r.category === from) { r.category = to; changed = true; }
+      } else if (r.category === req.category && r.subcategory === from) {
+        r.subcategory = to; changed = true;
+      }
+      return changed;
+    };
+
+    var count = 0;
+    count += updateRows_(SHEETS.tx, function (r) {
+      if (!apply(r, true)) return false;
+      r.updatedAt = now;
+      r.syncedAt = now; // 讓其他裝置下次同步時拉到這些變動
+      return true;
+    });
+    updateRows_(SHEETS.recurring, function (r) { return apply(r, true); });
+    updateRows_(SHEETS.templates, function (r) { return apply(r, true); });
+    if (kind === 'account') {
+      updateRows_(SHEETS.accounts, function (r) { return apply(r, false); });
+    } else {
+      updateRows_(SHEETS.categories, function (r) { return apply(r, true); });
+      // 預算只有支出分類才有。
+      if (kind === 'category' && req.type === '支出') {
+        updateRows_(SHEETS.budgets, function (r) { return apply(r, false); });
+      }
+    }
+    return { changed: count };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** 逐列呼叫 mutate(row)；回傳 true 的列寫回 Sheet。回傳變動的列數。 */
+function updateRows_(def, mutate) {
+  var table = readTable_(def);
+  var width = table.header.length;
+  var changed = [];
+  table.rows.forEach(function (r) {
+    if (!mutate(r)) return;
+    var rowValues = toRow_(def, table.colIndex, r, table.values[r._row - 1]);
+    table.values[r._row - 1] = rowValues;
+    changed.push(r._row);
+  });
+  if (!changed.length) return 0;
+  if (changed.length > 200) {
+    // 變動很多時整張表一次寫回，比一列一列寫快很多。
+    table.sheet.getRange(1, 1, table.values.length, width).setValues(table.values.map(function (v) {
+      var row = v.slice();
+      while (row.length < width) row.push('');
+      return row;
+    }));
+  } else {
+    changed.forEach(function (rowNumber) {
+      table.sheet.getRange(rowNumber, 1, 1, width).setValues([table.values[rowNumber - 1]]);
+    });
+  }
+  return changed.length;
+}
+
+// ---------------------------------------------------------------------------
+// 固定收支：每天由定時觸發器執行一次，把到期的項目寫進「交易」。
+// 產生的交易編號是「rec-固定收支編號-日期」，所以重複執行也不會重複新增。
+// ---------------------------------------------------------------------------
+
+/** 定時觸發器呼叫的進入點（處理所有帳本）。 */
+function runRecurringDaily() {
+  runRecurring();
+}
+
+/** onlyLedger 有給時只處理那個帳本（App 的「立即產生」用）。回傳新增的筆數。 */
+function runRecurring(onlyLedger) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var today = Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd');
+    var now = new Date().toISOString();
+    var recurring = readTable_(SHEETS.recurring);
+    var txTable = readTable_(SHEETS.tx);
+    var existing = {};
+    txTable.rows.forEach(function (r) { existing[r.id] = true; });
+
+    var width = txTable.header.length;
+    var appended = [];
+    recurring.rows.forEach(function (r) {
+      if (onlyLedger && r.ledger !== onlyLedger) return;
+      if (!r.enabled || !r.startDate || !r.amount || !r.id) return;
+      var until = r.endDate && r.endDate < today ? r.endDate : today;
+      var dates = dueDates_(r, until);
+      if (!dates.length) return;
+      dates.forEach(function (date) {
+        var id = 'rec-' + r.id + '-' + date;
+        if (existing[id]) return;
+        existing[id] = true;
+        var blank = [];
+        for (var i = 0; i < width; i++) blank.push('');
+        appended.push(toRow_(SHEETS.tx, txTable.colIndex, {
+          ledger: r.ledger, id: id, date: date, type: r.type, amount: r.amount,
+          category: r.type === '轉帳' ? '' : r.category,
+          subcategory: r.type === '轉帳' ? '' : r.subcategory,
+          account: r.account, toAccount: r.type === '轉帳' ? r.toAccount : '',
+          tags: '', note: r.name, recorder: '', source: '固定收支',
+          updatedAt: now, syncedAt: now, deleted: false
+        }, blank));
+      });
+      recurring.sheet.getRange(r._row, recurring.colIndex.lastRun + 1).setValue(dates[dates.length - 1]);
+    });
+
+    if (appended.length) {
+      txTable.sheet.getRange(txTable.sheet.getLastRow() + 1, 1, appended.length, width).setValues(appended);
+    }
+    return { created: appended.length };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** 算出一個固定收支在「上次產生日」之後、until（含）之前該發生的日期。 */
+function dueDates_(r, until) {
+  var start = parseYmd_(r.startDate);
+  if (!start) return [];
+  var after = r.lastRun || ''; // 只取晚於這天的日期
+  var out = [];
+  for (var n = 0; n < 600; n++) {
+    var date;
+    if (r.cycle === '每週') {
+      date = ymd_(start.y, start.m, start.d + n * 7);
+    } else if (r.cycle === '每年') {
+      date = clampYmd_(start.y + n, start.m, start.d);
+    } else {
+      // 每月：用「日」欄指定幾號，沒填就用開始日的日；該月沒有這一天時用月底。
+      var total = start.y * 12 + (start.m - 1) + n;
+      date = clampYmd_(Math.floor(total / 12), (total % 12) + 1, r.day || start.d);
+    }
+    if (date > until) break;
+    if (date < r.startDate) continue;
+    if (after && date <= after) continue;
+    out.push(date);
+  }
+  return out;
+}
+
+function parseYmd_(s) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
+  return m ? { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) } : null;
+}
+
+function pad2_(n) {
+  return (n < 10 ? '0' : '') + n;
+}
+
+/** 年月日 → YYYY-MM-DD，日超過月底會自動進位到下個月（給每週用）。 */
+function ymd_(y, m, d) {
+  var t = new Date(Date.UTC(y, m - 1, d));
+  return t.getUTCFullYear() + '-' + pad2_(t.getUTCMonth() + 1) + '-' + pad2_(t.getUTCDate());
+}
+
+/** 年月日 → YYYY-MM-DD，日超過月底時停在月底（31 號在二月變成 28 或 29 號）。 */
+function clampYmd_(y, m, d) {
+  var last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return y + '-' + pad2_(m) + '-' + pad2_(Math.min(d, last));
+}
+
+/** 建立每天凌晨執行固定收支的觸發器（重複執行不會建立第二個）。 */
+function installTriggers_() {
+  var exists = ScriptApp.getProjectTriggers().some(function (t) {
+    return t.getHandlerFunction() === 'runRecurringDaily';
+  });
+  if (!exists) {
+    ScriptApp.newTrigger('runRecurringDaily').timeBased().everyDays(1).atHour(1).create();
   }
 }
 
@@ -461,6 +683,7 @@ function setup() {
     keys[newKey_()] = { label: '家庭唯讀密鑰', ledgers: ['family'], role: 'read' };
     props.setProperty('KEYS', JSON.stringify(keys));
   }
+  installTriggers_();
   showKeys();
 }
 

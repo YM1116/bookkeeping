@@ -16,7 +16,8 @@
 - `src/stores/app.ts`：全部狀態與同步邏輯。
 - `src/lib/stats.ts`：統計用的純函式（加總、分類排行、趨勢、期間比較、帳戶餘額）。
 - `src/components/`：`MonthBar.vue`（月份切換）、`TrendChart.vue`（每月收支長條圖）。
-- `src/views/`：五個畫面。
+- `src/composables/`：`useBusy.ts`（管理畫面共用的執行中／錯誤狀態）、`useCategoryOptions.ts`（分類與子分類選項）。
+- `src/views/`：五個主畫面；`src/views/manage/` 是設定底下的五個管理畫面（帳戶、分類、快速輸入、固定收支、預算）。
 
 ## 指令
 
@@ -28,7 +29,7 @@
 ## 必須遵守
 
 - 儲存庫是公開的：**不可以把 API 網址、密鑰或任何個人資料寫進程式碼或文件**。連線設定只存在裝置的 localStorage。
-- 本機優先：畫面只讀寫 IndexedDB，由 `stores/app.ts` 的 `sync()` 在背景同步，不要在元件裡直接呼叫 API。
+- 本機優先：交易只讀寫 IndexedDB，由 `stores/app.ts` 的 `sync()` 在背景同步。清單（帳戶、分類等）的修改需要連線，走 store 的 `saveList`、`rename`、`runRecurringNow`。元件一律透過 store，不要直接呼叫 API。
 - 帳本隔離由 Apps Script 依密鑰執行。改到 `Code.gs` 的權限或讀寫邏輯時，要在 `backend.test.mjs` 補上對應測試。
 - Sheet 欄位用中文標題、程式用鍵名。新增欄位要同時改 `Code.gs` 的 `SHEETS`、`src/lib/types.ts` 與 `docs/SPEC.md`。
 - 交易裡的帳戶與分類存的是名稱（方便在 Sheet 上做樞紐分析），不是編號。
@@ -41,5 +42,5 @@
 
 1. 專案骨架、Apps Script、記帳與紀錄畫面、同步（已完成）
 2. 帳戶餘額、轉帳總覽、統計與期間比較、紀錄的月曆檢視與進階篩選（已完成）
-3. 固定收支、預算、分類／帳戶／快速輸入的管理畫面（帳戶：同類型可有多個自訂名稱的帳戶，帳戶畫面依類型分組，改名要連動更新交易，見 SPEC 的「帳戶」）
+3. 固定收支、預算、分類／帳戶／快速輸入的管理畫面，帳戶依類型分組，改名連動更新（已完成）
 4. PWA 細節、安裝體驗、整體調整

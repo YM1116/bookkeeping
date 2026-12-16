@@ -83,6 +83,7 @@ export function makeEnv() {
   };
 
   const logs = [];
+  const triggers = [];
   const sandbox = {
     SpreadsheetApp: { getActiveSpreadsheet: () => ss },
     PropertiesService: {
@@ -102,6 +103,13 @@ export function makeEnv() {
       formatDate: (d) => new Date(d.getTime() + TZ_OFFSET_MS).toISOString().slice(0, 10),
     },
     Logger: { log: (s) => logs.push(s) },
+    ScriptApp: {
+      getProjectTriggers: () => triggers.map((name) => ({ getHandlerFunction: () => name })),
+      newTrigger: (name) => {
+        const builder = { timeBased: () => builder, everyDays: () => builder, atHour: () => builder, create: () => { triggers.push(name); } };
+        return builder;
+      },
+    },
     JSON, Date, Math, String, Number, Object, Array, Error, isNaN,
   };
   vm.createContext(sandbox);
@@ -112,5 +120,5 @@ export function makeEnv() {
     const keys = JSON.parse(props.get('KEYS'));
     return Object.keys(keys).find((k) => keys[k].label === label);
   };
-  return { sandbox, sheets, call, keyFor, logs };
+  return { sandbox, sheets, call, keyFor, logs, triggers };
 }
