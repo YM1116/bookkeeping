@@ -1,0 +1,26 @@
+{
+  "name": "bookkeeping-app",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test:backend": "node --test apps-script/test/backend.test.mjs",
+    "mock": "node apps-script/test/mock-server.mjs"
+  },
+  "dependencies": {
+    "idb": "^8.0.4",
+    "pinia": "^4.1.0",
+    "vue": "^3.5.47",
+    "vue-router": "^5.7.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.1",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.4",
+    "vite-plugin-pwa": "^2.0.0",
+    "vue-tsc": "^3.4.2"
+  }
+}

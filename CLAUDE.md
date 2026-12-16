@@ -1,0 +1,42 @@
+# 記帳 App
+
+個人與家庭記帳的 PWA。前端是 Vue 3，後端是綁在 Google Sheet 上的 Apps Script，資料存在使用者自己的 Sheet。
+
+## 先讀這些
+
+- `docs/SPEC.md`：第一階段規格（架構、Sheet 欄位、API、畫面、同步規則）。**規格是唯一依據**，需求有變動先改規格再改程式。
+- `docs/FEATURES.md`：功能清單與各項目的階段。
+- `README.md`：部署步驟與測試清單。
+
+## 結構
+
+- `apps-script/Code.gs`：後端全部程式。使用者要手動貼到 Apps Script 編輯器並重新部署，所以改了這個檔案一定要在回覆中提醒。
+- `apps-script/test/`：`mock-env.mjs` 模擬 Google 服務；`backend.test.mjs` 是後端測試；`mock-server.mjs` 是本機模擬 API。
+- `src/lib/`：`types.ts`（對應 Sheet 欄位）、`api.ts`、`db.ts`（IndexedDB）、`config.ts`（localStorage 裡的連線設定）、`calc.ts`、`format.ts`。
+- `src/stores/app.ts`：全部狀態與同步邏輯。
+- `src/views/`：五個畫面。
+
+## 指令
+
+- `npm run dev`：開發伺服器
+- `npm run mock`：本機模擬 API（搭配 dev 使用，會印出網址與三把密鑰）
+- `npm run test:backend`：後端測試
+- `npm run build`：型別檢查加建置（提交前必須通過）
+
+## 必須遵守
+
+- 儲存庫是公開的：**不可以把 API 網址、密鑰或任何個人資料寫進程式碼或文件**。連線設定只存在裝置的 localStorage。
+- 本機優先：畫面只讀寫 IndexedDB，由 `stores/app.ts` 的 `sync()` 在背景同步，不要在元件裡直接呼叫 API。
+- 帳本隔離由 Apps Script 依密鑰執行。改到 `Code.gs` 的權限或讀寫邏輯時，要在 `backend.test.mjs` 補上對應測試。
+- Sheet 欄位用中文標題、程式用鍵名。新增欄位要同時改 `Code.gs` 的 `SHEETS`、`src/lib/types.ts` 與 `docs/SPEC.md`。
+- 交易裡的帳戶與分類存的是名稱（方便在 Sheet 上做樞紐分析），不是編號。
+- 介面文字、註解、提交訊息都用繁體中文（台灣用語）。
+- 使用者正在學 Vue：在關鍵的寫法旁加上說明「為什麼這樣寫」的註解，並在回覆中解釋。
+- 每次完成一個里程碑，在回覆附上使用者要在手機上驗證的測試清單。
+
+## 里程碑
+
+1. 專案骨架、Apps Script、記帳與紀錄畫面、同步（已完成）
+2. 帳戶餘額、轉帳總覽、統計與期間比較、紀錄的月曆檢視與進階篩選
+3. 固定收支、預算、分類／帳戶／快速輸入的管理畫面
+4. PWA 細節、安裝體驗、整體調整

@@ -1,0 +1,274 @@
+// 全 App 共用的狀態與同步邏輯。
+//
+// 這是 Pinia 的「setup store」寫法：函式裡的 ref 是狀態、computed 是衍生值、
+// 一般函式是動作，最後 return 出去的東西元件才拿得到。
+import { defineStore } from 'pinia'
+import { computed, ref } from 'vue'
+import { call } from '../lib/api'
+import { config } from '../lib/config'
+import * as db from '../lib/db'
+import type { Account, Bootstrap, Category, Ledger, Role, Template, Tx, TxInput } from '../lib/types'
+
+const BOOTSTRAP_KEY = 'bootstrap'
+const cursorKey = (ledger: string) => `cursor:${ledger}`
+const PUSH_BATCH = 200
+// pull 時把游標往前推兩分鐘再查：重複拿到的列會被忽略，但可以避免漏掉剛好同時寫入的列。
+const CURSOR_OVERLAP_MS = 2 * 60 * 1000
+
+interface PushResult {
+  id: string
+  status: 'created' | 'updated' | 'stale' | 'forbidden' | 'duplicate' | 'invalid'
+}
+
+function byOrder<T extends { order: number | null }>(a: T, b: T): number {
+  return (a.order ?? 0) - (b.order ?? 0)
+}
+
+/** Sheet 上手動輸入的列可能缺欄位，這裡補成完整的 Tx。 */
+function normalize(row: Tx): Tx {
+  return {
+    ledger: row.ledger,
+    id: row.id,
+    date: row.date ?? '',
+    type: row.type ?? '支出',
+    amount: Number(row.amount) || 0,
+    category: row.category ?? '',
+    subcategory: row.subcategory ?? '',
+    account: row.account ?? '',
+    toAccount: row.toAccount ?? '',
+    tags: row.tags ?? '',
+    note: row.note ?? '',
+    recorder: row.recorder ?? '',
+    source: row.source ?? '',
+    updatedAt: row.updatedAt ?? '',
+    syncedAt: row.syncedAt ?? '',
+    deleted: row.deleted === true,
+  }
+}
+
+export const useAppStore = defineStore('app', () => {
+  // ---- 狀態 ----
+  const ready = ref(false)
+  const role = ref<Role>('edit')
+  const ledgers = ref<Ledger[]>([])
+  const allAccounts = ref<Account[]>([])
+  const allCategories = ref<Category[]>([])
+  const allTemplates = ref<Template[]>([])
+  const allTxs = ref<Tx[]>([]) // 目前帳本的全部交易（含已刪除）
+  const pendingCount = ref(0)
+  const syncing = ref(false)
+  const syncError = ref('')
+  const lastSyncAt = ref('')
+  let syncRequestedAgain = false // 同步進行中又有人要求同步：結束後再跑一輪
+
+  // ---- 衍生值 ----
+  const connected = computed(() => Boolean(config.apiUrl && config.token))
+  const readOnly = computed(() => role.value === 'read')
+  const ledgerId = computed(() => config.ledger)
+  const currentLedger = computed(() => ledgers.value.find((l) => l.id === config.ledger))
+
+  const accounts = computed(() =>
+    allAccounts.value.filter((a) => a.ledger === config.ledger && !a.archived).sort(byOrder),
+  )
+  const categories = computed(() =>
+    allCategories.value.filter((c) => c.ledger === config.ledger && !c.archived).sort(byOrder),
+  )
+  const templates = computed(() =>
+    allTemplates.value.filter((t) => t.ledger === config.ledger).sort(byOrder),
+  )
+  /** 未刪除的交易，新的在前。 */
+  const txs = computed(() =>
+    allTxs.value
+      .filter((t) => !t.deleted)
+      .sort((a, b) => b.date.localeCompare(a.date) || b.updatedAt.localeCompare(a.updatedAt)),
+  )
+
+  // ---- 內部工具 ----
+  function applyBootstrap(data: Bootstrap) {
+    role.value = data.role
+    ledgers.value = data.ledgers
+    allAccounts.value = data.accounts
+    allCategories.value = data.categories
+    allTemplates.value = data.templates
+    if (!data.ledgers.some((l) => l.id === config.ledger)) {
+      config.ledger = data.ledgers[0]?.id ?? ''
+    }
+  }
+
+  async function loadLocalTxs() {
+    allTxs.value = config.ledger ? await db.getTxs(config.ledger) : []
+    pendingCount.value = await db.countOutbox()
+  }
+
+  async function fetchBootstrap() {
+    const data = await call<Bootstrap>('bootstrap')
+    await db.kvSet(BOOTSTRAP_KEY, data)
+    applyBootstrap(data)
+  }
+
+  /** 把待同步佇列送到 Sheet。 */
+  async function pushOutbox() {
+    const items = await db.getOutbox()
+    const ledgerIds = [...new Set(items.map((i) => i.ledger))]
+    for (const ledger of ledgerIds) {
+      const ids = items.filter((i) => i.ledger === ledger).map((i) => i.id)
+      for (let start = 0; start < ids.length; start += PUSH_BATCH) {
+        const sent: Tx[] = []
+        for (const id of ids.slice(start, start + PUSH_BATCH)) {
+          const record = await db.getTx(ledger, id)
+          if (record) sent.push(record)
+          else await db.removeOutbox(ledger, id)
+        }
+        if (!sent.length) continue
+        const { results } = await call<{ results: PushResult[] }>('push', { ledger, changes: sent })
+        for (const result of results) {
+          if (result.status === 'stale' || result.status === 'forbidden') {
+            // Sheet 上的版本比較新（或不屬於這個帳本）：放棄本機的修改，下次 pull 重抓整個帳本。
+            await db.removeOutbox(ledger, result.id)
+            await db.kvSet(cursorKey(ledger), '')
+            continue
+          }
+          // 送出期間如果又被改過（updatedAt 不同），就留在佇列裡等下一輪。
+          const before = sent.find((t) => t.id === result.id)
+          const now = await db.getTx(ledger, result.id)
+          if (before && now && before.updatedAt === now.updatedAt) {
+            await db.removeOutbox(ledger, result.id)
+          }
+        }
+      }
+    }
+  }
+
+  /** 從 Sheet 拉回有變動的交易，合併進本機。 */
+  async function pullLedger(ledger: string) {
+    const cursor = (await db.kvGet<string>(cursorKey(ledger))) ?? ''
+    const since = cursor ? new Date(Date.parse(cursor) - CURSOR_OVERLAP_MS).toISOString() : ''
+    const data = await call<{ rows: Tx[]; cursor: string }>('pull', { ledger, since })
+
+    const pending = new Set((await db.getOutbox()).filter((i) => i.ledger === ledger).map((i) => i.id))
+    for (const raw of data.rows) {
+      if (!raw.id) continue
+      const incoming = normalize(raw)
+      const local = await db.getTx(ledger, incoming.id)
+      if (pending.has(incoming.id)) {
+        // 本機有還沒送出的修改：只有 Sheet 的版本更新時才讓它蓋過去。
+        if (local && incoming.updatedAt > local.updatedAt) {
+          await db.putTx(incoming, false)
+          await db.removeOutbox(ledger, incoming.id)
+        }
+        continue
+      }
+      if (!local || incoming.updatedAt >= local.updatedAt) await db.putTx(incoming, false)
+    }
+    await db.kvSet(cursorKey(ledger), data.cursor)
+  }
+
+  // ---- 動作 ----
+
+  /** App 啟動時呼叫一次：先顯示本機資料，再於背景同步。 */
+  async function init() {
+    const cached = await db.kvGet<Bootstrap>(BOOTSTRAP_KEY)
+    if (cached) applyBootstrap(cached)
+    await loadLocalTxs()
+    ready.value = true
+    if (connected.value) void sync({ full: true })
+  }
+
+  /**
+   * 同步：送出佇列 → 拉回變動。full 為 true 時也重新抓帳戶、分類等清單。
+   * 同步失敗不會丟資料：待同步的紀錄留在佇列裡，下次再送。
+   */
+  async function sync(options: { full?: boolean } = {}) {
+    if (!connected.value) return
+    if (syncing.value) {
+      syncRequestedAgain = true
+      return
+    }
+    syncing.value = true
+    syncError.value = ''
+    try {
+      if (options.full || !ledgers.value.length) await fetchBootstrap()
+      if (!readOnly.value) await pushOutbox()
+      if (config.ledger) await pullLedger(config.ledger)
+      lastSyncAt.value = new Date().toISOString()
+    } catch (error) {
+      syncError.value = error instanceof Error ? error.message : String(error)
+    } finally {
+      await loadLocalTxs()
+      syncing.value = false
+      if (syncRequestedAgain) {
+        syncRequestedAgain = false
+        if (!syncError.value) void sync()
+      }
+    }
+  }
+
+  /** 第一次連線或更換密鑰：驗證成功後才清掉本機資料並寫入設定。 */
+  async function connect(apiUrl: string, token: string) {
+    const data = await call<Bootstrap>('bootstrap', {}, { apiUrl, token })
+    await db.clearAll()
+    config.apiUrl = apiUrl
+    config.token = token
+    await db.kvSet(BOOTSTRAP_KEY, data)
+    applyBootstrap(data)
+    await loadLocalTxs()
+    await sync()
+  }
+
+  /** 清掉本機快取，從 Sheet 重抓全部資料。 */
+  async function reloadAll() {
+    await db.clearAll()
+    allTxs.value = []
+    pendingCount.value = 0
+    await sync({ full: true })
+  }
+
+  async function switchLedger(id: string) {
+    if (id === config.ledger) return
+    config.ledger = id
+    await loadLocalTxs()
+    void sync()
+  }
+
+  async function writeTx(record: Tx) {
+    await db.putTx(record, true)
+    await loadLocalTxs()
+    void sync()
+  }
+
+  /** 新增（不給 id）或修改（給 id）一筆交易。 */
+  async function saveTx(input: TxInput, id?: string): Promise<Tx> {
+    if (readOnly.value) throw new Error('這把密鑰是唯讀的，不能記帳')
+    if (!config.ledger) throw new Error('尚未選擇帳本')
+    const existing = id ? await db.getTx(config.ledger, id) : undefined
+    const record: Tx = {
+      ...input,
+      ledger: config.ledger,
+      id: existing?.id ?? crypto.randomUUID(),
+      recorder: existing?.recorder || config.recorder,
+      source: existing?.source || '手動',
+      updatedAt: new Date().toISOString(),
+      deleted: false,
+    }
+    await writeTx(record)
+    return record
+  }
+
+  /** 刪除是把「已刪除」打勾再同步，其他裝置才收得到這次刪除。 */
+  async function removeTx(id: string) {
+    if (readOnly.value) throw new Error('這把密鑰是唯讀的，不能刪除')
+    const existing = await db.getTx(config.ledger, id)
+    if (!existing) return
+    await writeTx({ ...existing, deleted: true, updatedAt: new Date().toISOString() })
+  }
+
+  function findTx(id: string): Tx | undefined {
+    return allTxs.value.find((t) => t.id === id && !t.deleted)
+  }
+
+  return {
+    ready, role, ledgers, pendingCount, syncing, syncError, lastSyncAt,
+    connected, readOnly, ledgerId, currentLedger, accounts, categories, templates, txs,
+    init, sync, connect, reloadAll, switchLedger, saveTx, removeTx, findTx,
+  }
+})
