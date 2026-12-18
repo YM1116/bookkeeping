@@ -99,19 +99,60 @@ function schedule(r: Recurring): string {
   return `每年 ${Number(r.startDate.slice(5, 7))}/${Number(r.startDate.slice(8))}`
 }
 
+/** 項目說明（金額另外顯示在右邊，所以這裡不含金額）。 */
 function describe(r: Recurring): string {
   if (r.type === '轉帳' && r.toLedger) {
-    return `跨帳本 ${money(r.amount ?? 0)} 元　${r.account} → ${store.ledgerName(r.toLedger)}・${r.toAccount}（本帳本記為支出：${r.category}）`
+    return `跨帳本　${r.account} → ${store.ledgerName(r.toLedger)}・${r.toAccount}（本帳本記為支出：${r.category}）`
   }
-  const what = r.type === '轉帳' ? `${r.account} → ${r.toAccount}` : `${r.subcategory ? `${r.category}・${r.subcategory}` : r.category}　${r.account}`
-  return `${r.type} ${money(r.amount ?? 0)} 元　${what}`
+  if (r.type === '轉帳') return `轉帳　${r.account} → ${r.toAccount}`
+  return `${r.type}　${r.subcategory ? `${r.category}・${r.subcategory}` : r.category}　${r.account}`
 }
+
+/** 這個項目在本帳本算哪一種：跨帳本轉帳在這邊是支出，同帳本轉帳不影響收支。 */
+function effect(r: Recurring): '支出' | '收入' | '轉帳' {
+  if (r.type === '轉帳') return r.toLedger ? '支出' : '轉帳'
+  return r.type
+}
+
+function amountClass(r: Recurring): string {
+  const kind = effect(r)
+  return kind === '支出' ? 'amount-expense' : kind === '收入' ? 'amount-income' : 'amount-transfer'
+}
+
+function sign(r: Recurring): string {
+  const kind = effect(r)
+  return kind === '支出' ? '−' : kind === '收入' ? '＋' : ''
+}
+
+// 標題旁的總計：依週期分開加總（每月、每週、每年各一列），只算啟用中的項目。
+// 不把週換算成月：換算要假設一個月幾週，數字反而不準。同帳本的轉帳不算收入也不算支出。
+const totals = computed(() =>
+  (['每月', '每週', '每年'] as const)
+    .map((cycle) => {
+      const items = store.recurring.filter((r) => r.enabled && r.cycle === cycle)
+      const sum = (kind: '支出' | '收入') =>
+        items.filter((r) => effect(r) === kind).reduce((total, r) => total + (r.amount ?? 0), 0)
+      return { cycle, expense: sum('支出'), income: sum('收入') }
+    })
+    .filter((t) => t.expense || t.income),
+)
 </script>
 
 <template>
   <div class="page">
     <RouterLink class="back-link" :to="{ name: 'settings' }">‹ 設定</RouterLink>
-    <h1 class="page-title">固定收支</h1>
+    <div class="title-row">
+      <h1 class="page-title">固定收支</h1>
+      <dl v-if="totals.length && !editingId" class="totals num" aria-label="固定收支總計">
+        <div v-for="t in totals" :key="t.cycle">
+          <dt>{{ t.cycle }}</dt>
+          <dd>
+            <span v-if="t.expense" class="amount-expense">支出 {{ money(t.expense) }}</span>
+            <span v-if="t.income" class="amount-income">收入 {{ money(t.income) }}</span>
+          </dd>
+        </div>
+      </dl>
+    </div>
 
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <p v-else-if="message" class="ok" role="status">{{ message }}</p>
@@ -127,6 +168,7 @@ function describe(r: Recurring): string {
                 {{ schedule(item) }}{{ item.endDate ? `，到 ${item.endDate}` : '' }}{{ item.lastRun ? `　上次產生：${item.lastRun}` : '' }}{{ item.enabled ? '' : '　已停用' }}
               </span>
             </span>
+            <strong class="amount num" :class="[amountClass(item), { off: !item.enabled }]">{{ sign(item) }}{{ money(item.amount ?? 0) }}</strong>
           </div>
           <div class="mini-actions">
             <button class="mini" :disabled="busy" @click="open(item)">編輯</button>
@@ -230,6 +272,56 @@ function describe(r: Recurring): string {
 </template>
 
 <style scoped>
+.title-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.title-row .page-title {
+  margin-bottom: 0;
+}
+
+.totals {
+  margin: 0;
+  font-size: 0.85rem;
+  text-align: right;
+}
+
+.totals div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.totals dt {
+  color: var(--muted);
+}
+
+.totals dd {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  font-weight: 600;
+}
+
+/* 金額放在每一列的最右邊並放大，一眼就能看到。 */
+.amount {
+  flex: none;
+  font-size: 1.3rem;
+  line-height: 1.2;
+}
+
+.amount.off {
+  opacity: 0.45;
+}
+
+.row-main {
+  align-items: flex-start;
+}
+
 .add {
   margin-top: 12px;
 }
