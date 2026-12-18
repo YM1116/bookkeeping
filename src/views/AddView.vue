@@ -2,6 +2,7 @@
 // 記帳畫面：新增、修改（/edit/:id）、複製（/?copy=id）共用這一個元件。
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import AccountPicker from '../components/AccountPicker.vue'
 import { evaluate, isOperator } from '../lib/calc'
 import { config } from '../lib/config'
 import { money, today } from '../lib/format'
@@ -281,33 +282,12 @@ async function save() {
 
         <div class="field">
           <span>{{ type === '轉帳' ? '轉出帳戶' : '帳戶' }}</span>
-          <div class="chips">
-            <button
-              v-for="a in store.accounts"
-              :key="a.id"
-              class="chip"
-              :class="{ active: account === a.name }"
-              @click="account = a.name"
-            >
-              {{ a.name }}
-            </button>
-          </div>
+          <AccountPicker v-model="account" />
         </div>
 
         <div v-if="type === '轉帳'" class="field">
           <span>轉入帳戶</span>
-          <div class="chips">
-            <button
-              v-for="a in store.accounts"
-              :key="a.id"
-              class="chip"
-              :class="{ active: toAccount === a.name }"
-              :disabled="a.name === account"
-              @click="toAccount = a.name"
-            >
-              {{ a.name }}
-            </button>
-          </div>
+          <AccountPicker v-model="toAccount" :disabled-name="account" />
         </div>
 
         <label class="field">

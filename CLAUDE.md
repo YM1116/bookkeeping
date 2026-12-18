@@ -15,7 +15,7 @@
 - `src/lib/`：`types.ts`（對應 Sheet 欄位）、`api.ts`、`db.ts`（IndexedDB）、`config.ts`（localStorage 裡的連線設定）、`calc.ts`、`format.ts`、`install.ts`（安裝到主畫面的狀態）。
 - `src/stores/app.ts`：全部狀態與同步邏輯。
 - `src/lib/stats.ts`：統計用的純函式（加總、分類排行、趨勢、期間比較、帳戶餘額）。
-- `src/components/`：`MonthBar.vue`（月份切換）、`TrendChart.vue`（每月收支長條圖）。
+- `src/components/`：`MonthBar.vue`（月份切換）、`TrendChart.vue`（每月收支長條圖）、`AccountPicker.vue`（依類型分列並上色的帳戶選擇）。帳戶類型的顏色定義在 `styles.css` 的 `--kind-*`，對應關係在 `src/lib/kinds.ts`；只有現金、銀行、信用卡有專屬顏色，不要再加第四種色相（會有兩色難以分辨）。
 - `src/composables/`：`useBusy.ts`（管理畫面共用的執行中／錯誤狀態）、`useCategoryOptions.ts`（分類與子分類選項）。
 - `src/views/`：五個主畫面；`src/views/manage/` 是設定底下的五個管理畫面（帳戶、分類、快速輸入、固定收支、預算）。
 

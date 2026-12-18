@@ -3,6 +3,7 @@
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { dayLabel, money, moneySigned } from '../lib/format'
+import { kindKey } from '../lib/kinds'
 import { accountBalances } from '../lib/stats'
 import { useAppStore } from '../stores/app'
 
@@ -34,9 +35,9 @@ const transfers = computed(() => store.txs.filter((tx) => tx.type === '轉帳').
       <strong>{{ moneySigned(total) }}</strong>
     </div>
 
-    <section v-for="group in groups" :key="group.kind" class="kind">
+    <section v-for="group in groups" :key="group.kind" class="kind" :data-kind="kindKey(group.kind)">
       <header>
-        <h2 class="section-title">{{ group.kind }}</h2>
+        <h2 class="section-title"><i class="dot" aria-hidden="true"></i> {{ group.kind }}</h2>
         <span v-if="group.accounts.length > 1" class="num small muted">小計 {{ moneySigned(group.subtotal) }}</span>
       </header>
       <ul class="card list">
