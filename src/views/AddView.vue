@@ -25,6 +25,8 @@ const category = ref('')
 const subcategory = ref('')
 const account = ref('')
 const toAccount = ref('')
+const toLedger = ref('') // 跨帳本轉帳時是轉入的帳本；空字串代表同一個帳本
+const toCategory = ref('成員存入') // 跨帳本轉帳時，轉入的帳本把這筆記成收入用的分類
 const tags = ref('')
 const note = ref('')
 const keypadOpen = ref(true)
@@ -35,16 +37,30 @@ const saving = ref(false)
 const amount = computed(() => evaluate(expr.value))
 const hasOperator = computed(() => [...expr.value].some(isOperator))
 const editing = computed(() => Boolean(props.id))
+const cross = computed(() => type.value === '轉帳' && Boolean(toLedger.value))
+/** 正在修改的是一筆跨帳本的連動紀錄 */
+const linkedTx = computed(() => {
+  const tx = props.id ? store.findTx(props.id) : undefined
+  return tx?.linkId ? tx : undefined
+})
+// 分類要用哪個類型：跨帳本轉帳在這個帳本算支出，所以用支出的分類。
+const categoryType = computed(() => (type.value === '轉帳' ? '支出' : type.value))
+const DEFAULT_TO_CATEGORY = '成員存入'
+/** 轉入帳本可選的收入分類；預設的「成員存入」不在清單裡時補在最前面。 */
+const toCategories = computed(() => {
+  const names = store.categoryNamesOf(toLedger.value, '收入')
+  return names.includes(DEFAULT_TO_CATEGORY) ? names : [DEFAULT_TO_CATEGORY, ...names]
+})
 
 // ---- 選項 ----
 // 同一個分類在 Sheet 上每個子分類一列，這裡先取出不重複的分類名稱。
 const mainCategories = computed(() => {
-  const names = store.categories.filter((c) => c.type === type.value).map((c) => c.category)
+  const names = store.categories.filter((c) => c.type === categoryType.value).map((c) => c.category)
   return [...new Set(names)]
 })
 const subcategories = computed(() =>
   store.categories
-    .filter((c) => c.type === type.value && c.category === category.value && c.subcategory)
+    .filter((c) => c.type === categoryType.value && c.category === category.value && c.subcategory)
     .map((c) => c.subcategory),
 )
 const typeTemplates = computed(() => store.templates)
@@ -64,6 +80,8 @@ function reset() {
   subcategory.value = ''
   account.value = defaultAccount()
   toAccount.value = ''
+  toLedger.value = ''
+  toCategory.value = DEFAULT_TO_CATEGORY
   tags.value = ''
   note.value = ''
 }
@@ -76,6 +94,7 @@ function fill(tx: Tx, keepDate: boolean) {
   subcategory.value = tx.subcategory
   account.value = tx.account
   toAccount.value = tx.toAccount
+  toLedger.value = ''
   tags.value = tx.tags
   note.value = tx.note
 }
@@ -113,6 +132,18 @@ function chooseType(next: TxType) {
   type.value = next
   category.value = ''
   subcategory.value = ''
+  toAccount.value = ''
+  toLedger.value = ''
+}
+
+/** 選轉入帳戶。ledger 是空字串代表同帳本，否則是跨帳本轉帳。 */
+function chooseToAccount(ledger: string, name: string) {
+  if (toLedger.value !== ledger) {
+    category.value = ''
+    subcategory.value = ''
+  }
+  toLedger.value = ledger
+  toAccount.value = name
 }
 
 function chooseCategory(name: string) {
@@ -155,7 +186,8 @@ function validate(): string {
   if (!account.value) return type.value === '轉帳' ? '請選擇轉出帳戶' : '請選擇帳戶'
   if (type.value === '轉帳') {
     if (!toAccount.value) return '請選擇轉入帳戶'
-    if (toAccount.value === account.value) return '轉出與轉入帳戶不能相同'
+    if (!cross.value && toAccount.value === account.value) return '轉出與轉入帳戶不能相同'
+    if (cross.value && !category.value) return '請選擇這筆在本帳本的支出分類'
   } else if (!category.value) {
     return '請選擇分類'
   }
@@ -168,25 +200,42 @@ async function save() {
   saving.value = true
   try {
     const isTransfer = type.value === '轉帳'
-    await store.saveTx(
-      {
+    if (cross.value) {
+      await store.saveLinkedTransfer({
         date: date.value,
-        type: type.value,
         amount: amount.value!,
-        category: isTransfer ? '' : category.value,
-        subcategory: isTransfer ? '' : subcategory.value,
+        category: category.value,
+        subcategory: subcategory.value,
         account: account.value,
-        toAccount: isTransfer ? toAccount.value : '',
+        toLedger: toLedger.value,
+        toAccount: toAccount.value,
+        toCategory: toCategory.value || DEFAULT_TO_CATEGORY,
         tags: tags.value.trim(),
         note: note.value.trim(),
-      },
-      props.id,
-    )
+      })
+    } else {
+      await store.saveTx(
+        {
+          date: date.value,
+          type: type.value,
+          amount: amount.value!,
+          category: isTransfer ? '' : category.value,
+          subcategory: isTransfer ? '' : subcategory.value,
+          account: account.value,
+          toAccount: isTransfer ? toAccount.value : '',
+          tags: tags.value.trim(),
+          note: note.value.trim(),
+        },
+        props.id,
+      )
+    }
     if (!isTransfer) config.lastAccount[store.ledgerId] = account.value
     if (editing.value) {
       await router.push({ name: 'records' })
     } else {
-      const done = `已記下 ${type.value} ${money(amount.value!)} 元`
+      const done = cross.value
+        ? `已記下 ${money(amount.value!)} 元，並在「${store.ledgerName(toLedger.value)}」記了一筆收入`
+        : `已記下 ${type.value} ${money(amount.value!)} 元`
       expr.value = ''
       note.value = ''
       tags.value = ''
@@ -224,11 +273,16 @@ async function save() {
           role="tab"
           :aria-selected="type === t"
           :class="{ active: type === t }"
+          :disabled="Boolean(linkedTx)"
           @click="chooseType(t)"
         >
           {{ t }}
         </button>
       </div>
+
+      <p v-if="linkedTx" class="card small link-note">
+        這筆與「{{ store.ledgerName(linkedTx.linkLedger) }}」帳本的 {{ linkedTx.linkAccount }} 連動。修改金額、日期、備註或刪除時，另一邊會一起更新。
+      </p>
 
       <button class="amount" :data-type="type" @click="keypadOpen = !keypadOpen">
         <span class="expr num">{{ expr || '0' }}</span>
@@ -285,10 +339,63 @@ async function save() {
           <AccountPicker v-model="account" />
         </div>
 
-        <div v-if="type === '轉帳'" class="field">
-          <span>轉入帳戶</span>
-          <AccountPicker v-model="toAccount" :disabled-name="account" />
-        </div>
+        <template v-if="type === '轉帳'">
+          <div class="field">
+            <span>轉入帳戶</span>
+            <AccountPicker
+              :model-value="toLedger ? '' : toAccount"
+              :disabled-name="account"
+              @update:model-value="chooseToAccount('', $event)"
+            />
+          </div>
+
+          <!-- 跨帳本：列出其他帳本的帳戶。選了之後，兩個帳本各記一筆。 -->
+          <div v-for="ledger in store.crossLedgers" :key="ledger.id" class="field">
+            <span>或轉到「{{ ledger.name }}」帳本</span>
+            <AccountPicker
+              :ledger="ledger.id"
+              :model-value="toLedger === ledger.id ? toAccount : ''"
+              @update:model-value="chooseToAccount(ledger.id, $event)"
+            />
+          </div>
+        </template>
+
+        <template v-if="cross">
+          <div class="field">
+            <span>在「{{ store.currentLedger?.name }}」算支出，分類</span>
+            <div class="chips">
+              <button
+                v-for="name in mainCategories"
+                :key="name"
+                class="chip"
+                :class="{ active: category === name }"
+                @click="chooseCategory(name)"
+              >
+                {{ name }}
+              </button>
+            </div>
+          </div>
+          <div v-if="subcategories.length" class="field">
+            <span>子分類</span>
+            <div class="chips">
+              <button
+                v-for="name in subcategories"
+                :key="name"
+                class="chip"
+                :class="{ active: subcategory === name }"
+                @click="subcategory = subcategory === name ? '' : name"
+              >
+                {{ name }}
+              </button>
+            </div>
+          </div>
+          <label class="field">
+            <span>在「{{ store.ledgerName(toLedger) }}」算收入，分類</span>
+            <select v-model="toCategory" class="input">
+              <option v-for="name in toCategories" :key="name">{{ name }}</option>
+            </select>
+          </label>
+        </template>
 
         <label class="field">
           <span>備註</span>
@@ -408,6 +515,11 @@ async function save() {
 
 .form {
   margin-top: 14px;
+}
+
+.link-note {
+  margin: 12px 0 0;
+  color: var(--muted);
 }
 
 .notice {

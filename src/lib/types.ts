@@ -19,6 +19,10 @@ export interface Tx {
   updatedAt: string // 裝置儲存的時間（ISO），用來判斷新舊
   syncedAt?: string // 伺服器寫入的時間，由 Apps Script 填
   deleted: boolean
+  // 跨帳本轉帳：這筆與另一個帳本的某一筆互相連動。沒有連動時三個都是空字串。
+  linkLedger: string // 對方的帳本
+  linkId: string // 對方那一筆的編號
+  linkAccount: string // 對方的帳戶名稱（顯示用）
 }
 
 export interface Ledger {
@@ -76,6 +80,8 @@ export interface Recurring {
   endDate: string
   lastRun: string // 由 Apps Script 填寫
   enabled: boolean
+  toLedger: string // 跨帳本的固定轉帳：轉入的帳本；同帳本時是空字串
+  toCategory: string // 轉入的帳本把這筆記成收入時用的分類
 }
 
 export interface Budget {
@@ -103,6 +109,7 @@ export interface Lists {
 export type Role = 'edit' | 'read'
 
 export interface Bootstrap {
+  apiVersion?: number // 後端版本；舊版後端沒有這個欄位
   role: Role
   ledgers: Ledger[]
   accounts: Account[]
@@ -111,6 +118,20 @@ export interface Bootstrap {
   recurring: Recurring[]
   budgets: Budget[]
   settings: Setting[]
+}
+
+/** 跨帳本轉帳表單送出的內容。 */
+export interface LinkedTransferInput {
+  date: string
+  amount: number
+  category: string // 轉出的帳本記成支出時用的分類
+  subcategory: string
+  account: string // 轉出帳戶
+  toLedger: string
+  toAccount: string
+  toCategory: string // 轉入的帳本記成收入時用的分類
+  tags: string
+  note: string
 }
 
 /** 記帳表單送出的內容；其餘欄位（帳本、時間、記錄人）由 store 補上。 */

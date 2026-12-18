@@ -7,7 +7,9 @@ import { computed, ref } from 'vue'
 import { call } from '../lib/api'
 import { config } from '../lib/config'
 import * as db from '../lib/db'
-import type { Account, Bootstrap, Budget, Category, Ledger, Lists, Recurring, Role, Setting, Template, Tx, TxInput } from '../lib/types'
+import type {
+  Account, Bootstrap, Budget, Category, Ledger, LinkedTransferInput, Lists, Recurring, Role, Setting, Template, Tx, TxInput,
+} from '../lib/types'
 
 const BOOTSTRAP_KEY = 'bootstrap'
 const cursorKey = (ledger: string) => `cursor:${ledger}`
@@ -43,6 +45,9 @@ function normalize(row: Tx): Tx {
     updatedAt: row.updatedAt ?? '',
     syncedAt: row.syncedAt ?? '',
     deleted: row.deleted === true,
+    linkLedger: row.linkLedger ?? '',
+    linkId: row.linkId ?? '',
+    linkAccount: row.linkAccount ?? '',
   }
 }
 
@@ -50,6 +55,7 @@ export const useAppStore = defineStore('app', () => {
   // ---- 狀態 ----
   const ready = ref(false)
   const role = ref<Role>('edit')
+  const apiVersion = ref(1)
   const ledgers = ref<Ledger[]>([])
   const allAccounts = ref<Account[]>([])
   const allCategories = ref<Category[]>([])
@@ -80,6 +86,27 @@ export const useAppStore = defineStore('app', () => {
   const templates = computed(() =>
     allTemplates.value.filter((t) => t.ledger === config.ledger).sort(byOrder),
   )
+  /** 可以當作跨帳本轉帳對象的其他帳本。需要讀寫權限、不只一個帳本，而且後端是新版。 */
+  const crossLedgers = computed(() =>
+    readOnly.value || apiVersion.value < 2 ? [] : ledgers.value.filter((l) => l.id !== config.ledger),
+  )
+  function canAccess(ledger: string): boolean {
+    return ledgers.value.some((l) => l.id === ledger)
+  }
+  function ledgerName(ledger: string): string {
+    // 這把密鑰進不了的帳本拿不到名稱，統一顯示成「其他帳本」。
+    return ledgers.value.find((l) => l.id === ledger)?.name ?? '其他帳本'
+  }
+  /** 指定帳本的帳戶（未停用）。 */
+  function accountsOf(ledger: string): Account[] {
+    return allAccounts.value.filter((a) => a.ledger === ledger && !a.archived).sort(byOrder)
+  }
+  /** 指定帳本某個類型的分類名稱（不重複）。 */
+  function categoryNamesOf(ledger: string, type: '支出' | '收入'): string[] {
+    const rows = allCategories.value.filter((c) => c.ledger === ledger && c.type === type && !c.archived).sort(byOrder)
+    return [...new Set(rows.map((c) => c.category))]
+  }
+
   const recurring = computed(() => allRecurring.value.filter((r) => r.ledger === config.ledger))
   /** 各分類的每月預算，鍵是分類名稱。 */
   const budgets = computed(
@@ -106,6 +133,7 @@ export const useAppStore = defineStore('app', () => {
   function applyBootstrap(data: Bootstrap) {
     bootstrapCache = data
     role.value = data.role
+    apiVersion.value = data.apiVersion ?? 1
     ledgers.value = data.ledgers
     allAccounts.value = data.accounts
     allCategories.value = data.categories
@@ -259,30 +287,127 @@ export const useAppStore = defineStore('app', () => {
     void sync()
   }
 
+  /** 這筆紀錄與另一個帳本連動，但目前的密鑰進不了那個帳本：不能修改，否則兩邊會對不上。 */
+  function lockedByLink(tx: Tx): boolean {
+    return Boolean(tx.linkId) && !canAccess(tx.linkLedger)
+  }
+
+  /**
+   * 把修改或刪除同步到連動的另一筆（跨帳本轉帳的另一邊）。
+   * 會同步的只有日期、金額、備註、標籤、是否刪除，以及「對方帳戶」的顯示名稱。
+   */
+  async function propagateLink(record: Tx) {
+    if (!record.linkId || !canAccess(record.linkLedger)) return
+    let other = await db.getTx(record.linkLedger, record.linkId)
+    if (!other) {
+      // 另一個帳本的資料還沒下載到這台裝置（例如從沒切過去）：拉一次再找。離線時只能略過。
+      try {
+        await pullLedger(record.linkLedger)
+      } catch {
+        /* 離線 */
+      }
+      other = await db.getTx(record.linkLedger, record.linkId)
+    }
+    // 兩筆必須互相指向對方才算連動，避免被一筆偽造連動資訊的紀錄牽著改到不相干的資料。
+    if (!other || other.linkId !== record.id || other.linkLedger !== record.ledger) return
+    await db.putTx(
+      {
+        ...other,
+        date: record.date,
+        amount: record.amount,
+        note: record.note,
+        tags: record.tags,
+        linkAccount: record.account,
+        deleted: record.deleted,
+        updatedAt: record.updatedAt,
+      },
+      true,
+    )
+  }
+
   /** 新增（不給 id）或修改（給 id）一筆交易。 */
   async function saveTx(input: TxInput, id?: string): Promise<Tx> {
     if (readOnly.value) throw new Error('這把密鑰是唯讀的，不能記帳')
     if (!config.ledger) throw new Error('尚未選擇帳本')
     const existing = id ? await db.getTx(config.ledger, id) : undefined
+    if (existing && lockedByLink(existing)) throw new Error('這筆是跨帳本的連動紀錄，只能由建立的人修改')
     const record: Tx = {
       ...input,
+      // 連動紀錄的類型不能改（一邊是支出、另一邊是收入）。
+      type: existing?.linkId ? existing.type : input.type,
       ledger: config.ledger,
       id: existing?.id ?? crypto.randomUUID(),
       recorder: existing?.recorder || config.recorder,
       source: existing?.source || '手動',
       updatedAt: new Date().toISOString(),
       deleted: false,
+      linkLedger: existing?.linkLedger ?? '',
+      linkId: existing?.linkId ?? '',
+      linkAccount: existing?.linkAccount ?? '',
     }
+    await propagateLink(record)
     await writeTx(record)
     return record
   }
 
-  /** 刪除是把「已刪除」打勾再同步，其他裝置才收得到這次刪除。 */
+  /**
+   * 跨帳本轉帳：在目前的帳本記一筆支出，在另一個帳本記一筆收入，兩筆互相連動。
+   * 兩筆都先寫進本機並排入待同步佇列，所以離線也能記。
+   */
+  async function saveLinkedTransfer(input: LinkedTransferInput): Promise<void> {
+    requireEditable()
+    if (!crossLedgers.value.some((l) => l.id === input.toLedger)) throw new Error('不能轉到這個帳本')
+    const now = new Date().toISOString()
+    const outId = crypto.randomUUID()
+    const inId = crypto.randomUUID()
+    const shared = {
+      date: input.date,
+      amount: input.amount,
+      toAccount: '',
+      tags: input.tags,
+      note: input.note,
+      recorder: config.recorder,
+      source: '手動',
+      updatedAt: now,
+      deleted: false,
+    }
+    const incoming: Tx = {
+      ...shared,
+      ledger: input.toLedger,
+      id: inId,
+      type: '收入',
+      category: input.toCategory,
+      subcategory: '',
+      account: input.toAccount,
+      linkLedger: config.ledger,
+      linkId: outId,
+      linkAccount: input.account,
+    }
+    const outgoing: Tx = {
+      ...shared,
+      ledger: config.ledger,
+      id: outId,
+      type: '支出',
+      category: input.category,
+      subcategory: input.subcategory,
+      account: input.account,
+      linkLedger: input.toLedger,
+      linkId: inId,
+      linkAccount: input.toAccount,
+    }
+    await db.putTx(incoming, true)
+    await writeTx(outgoing)
+  }
+
+  /** 刪除是把「已刪除」打勾再同步，其他裝置才收得到這次刪除。連動的另一筆會一起刪除。 */
   async function removeTx(id: string) {
     if (readOnly.value) throw new Error('這把密鑰是唯讀的，不能刪除')
     const existing = await db.getTx(config.ledger, id)
     if (!existing) return
-    await writeTx({ ...existing, deleted: true, updatedAt: new Date().toISOString() })
+    if (lockedByLink(existing)) throw new Error('這筆是跨帳本的連動紀錄，只能由建立的人刪除')
+    const record = { ...existing, deleted: true, updatedAt: new Date().toISOString() }
+    await propagateLink(record)
+    await writeTx(record)
   }
 
   // ---- 清單管理（帳戶、分類、快速輸入、固定收支、預算、設定）----
@@ -406,7 +531,8 @@ export const useAppStore = defineStore('app', () => {
     ready, role, ledgers, pendingCount, syncing, syncError, lastSyncAt,
     connected, readOnly, ledgerId, currentLedger, accounts, accountsAll, categories, templates, txs,
     recurring, budgets, monthlyBudget, ledgerSettings,
-    init, sync, connect, reloadAll, switchLedger, saveTx, removeTx, findTx,
+    crossLedgers, canAccess, ledgerName, accountsOf, categoryNamesOf, lockedByLink,
+    init, sync, connect, reloadAll, switchLedger, saveTx, saveLinkedTransfer, removeTx, findTx,
     saveList, rename, runRecurringNow,
   }
 })

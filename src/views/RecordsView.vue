@@ -112,6 +112,7 @@ function title(tx: Tx): string {
 
 function detail(tx: Tx): string {
   const parts = tx.type === '轉帳' ? ['轉帳'] : [tx.account]
+  if (tx.linkId) parts.push(`${tx.type === '支出' ? '→' : '←'} ${store.ledgerName(tx.linkLedger)}・${tx.linkAccount}`)
   if (tx.note) parts.push(tx.note)
   if (tx.tags) parts.push(`#${tx.tags.split(',').map((t) => t.trim()).filter(Boolean).join(' #')}`)
   return parts.filter(Boolean).join('　')
@@ -126,7 +127,8 @@ function amountClass(tx: Tx): string {
 }
 
 async function remove(tx: Tx) {
-  if (!window.confirm(`確定刪除這筆 ${money(tx.amount)} 元的${tx.type}？`)) return
+  const linked = tx.linkId ? `\n「${store.ledgerName(tx.linkLedger)}」帳本連動的那一筆也會一起刪除。` : ''
+  if (!window.confirm(`確定刪除這筆 ${money(tx.amount)} 元的${tx.type}？${linked}`)) return
   await store.removeTx(tx.id)
   openId.value = ''
 }
@@ -237,9 +239,15 @@ async function remove(tx: Tx) {
             <span class="num amount" :class="amountClass(tx)">{{ sign(tx) }}{{ money(tx.amount) }}</span>
           </button>
           <div v-if="openId === tx.id && !store.readOnly" class="row-actions">
-            <button class="btn" @click="router.push({ name: 'edit', params: { id: tx.id } })">修改</button>
-            <button class="btn" @click="router.push({ name: 'add', query: { copy: tx.id } })">複製</button>
-            <button class="btn danger" @click="remove(tx)">刪除</button>
+            <!-- 跨帳本的連動紀錄：進不了另一個帳本的人不能改，否則兩邊金額會對不上。 -->
+            <p v-if="store.lockedByLink(tx)" class="small muted locked">
+              這筆是跨帳本轉帳的連動紀錄，只能由建立的人修改或刪除。
+            </p>
+            <template v-else>
+              <button class="btn" @click="router.push({ name: 'edit', params: { id: tx.id } })">修改</button>
+              <button class="btn" @click="router.push({ name: 'add', query: { copy: tx.id } })">複製</button>
+              <button class="btn danger" @click="remove(tx)">刪除</button>
+            </template>
           </div>
         </li>
       </ul>
@@ -425,6 +433,10 @@ async function remove(tx: Tx) {
   display: flex;
   gap: 8px;
   padding: 0 14px 12px;
+}
+
+.row-actions .locked {
+  margin: 0;
 }
 
 .row-actions .btn {

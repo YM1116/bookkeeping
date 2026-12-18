@@ -6,14 +6,16 @@ import { kindKey } from '../lib/kinds'
 import { useAppStore } from '../stores/app'
 
 const selected = defineModel<string>({ required: true })
-const props = defineProps<{ disabledName?: string }>()
+// ledger 有給時列出那個帳本的帳戶（跨帳本轉帳用），沒給就是目前的帳本。
+const props = defineProps<{ disabledName?: string; ledger?: string }>()
 
 const store = useAppStore()
 
 // 同類型的排在一起，相同顏色的按鈕才會相鄰。
 const accounts = computed(() => {
-  const kinds = [...new Set(store.accounts.map((a) => a.kind))]
-  return kinds.flatMap((kind) => store.accounts.filter((a) => a.kind === kind))
+  const list = props.ledger ? store.accountsOf(props.ledger) : store.accounts
+  const kinds = [...new Set(list.map((a) => a.kind))]
+  return kinds.flatMap((kind) => list.filter((a) => a.kind === kind))
 })
 </script>
 

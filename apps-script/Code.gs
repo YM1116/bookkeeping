@@ -28,7 +28,9 @@ var SHEETS = {
       ['金額', 'amount'], ['分類', 'category'], ['子分類', 'subcategory'],
       ['帳戶', 'account'], ['轉入帳戶', 'toAccount'], ['標籤', 'tags'],
       ['備註', 'note'], ['記錄人', 'recorder'], ['來源', 'source'],
-      ['更新時間', 'updatedAt'], ['同步時間', 'syncedAt'], ['已刪除', 'deleted']
+      ['更新時間', 'updatedAt'], ['同步時間', 'syncedAt'], ['已刪除', 'deleted'],
+      // 跨帳本轉帳：這一列與另一個帳本的某一列互相連動（對方的帳本、編號、帳戶名稱）。
+      ['連動帳本', 'linkLedger'], ['連動編號', 'linkId'], ['連動帳戶', 'linkAccount']
     ]
   },
   accounts: {
@@ -52,7 +54,9 @@ var SHEETS = {
       ['金額', 'amount'], ['分類', 'category'], ['子分類', 'subcategory'],
       ['帳戶', 'account'], ['轉入帳戶', 'toAccount'], ['週期', 'cycle'],
       ['日', 'day'], ['開始日', 'startDate'], ['結束日', 'endDate'],
-      ['上次產生日', 'lastRun'], ['啟用', 'enabled']
+      ['上次產生日', 'lastRun'], ['啟用', 'enabled'],
+      // 跨帳本的固定轉帳：轉入另一個帳本的帳戶，並在那邊記成收入。
+      ['轉入帳本', 'toLedger'], ['轉入分類', 'toCategory']
     ]
   },
   templates: {
@@ -80,6 +84,9 @@ var BOOL_KEYS = ['deleted', 'archived', 'enabled'];
 var NUM_KEYS = ['amount', 'order', 'openingBalance', 'monthlyBudget', 'day'];
 
 // saveList 允許整批儲存的清單（交易不在內，交易只能走 push）。
+// 後端的版本。前端依這個數字決定要不要顯示需要新後端的功能（2：跨帳本轉帳）。
+var API_VERSION = 2;
+
 var SAVABLE_LISTS = ['accounts', 'categories', 'recurring', 'templates', 'budgets', 'settings'];
 
 // ---------------------------------------------------------------------------
@@ -112,7 +119,7 @@ function handle_(req, key) {
     case 'runRecurring':
       requireEdit_(key);
       requireLedger_(key, req.ledger);
-      return runRecurring(req.ledger);
+      return runRecurring(req.ledger, key);
     default: throw new Error('未知的動作：' + req.action);
   }
 }
@@ -154,7 +161,7 @@ function bootstrap_(key) {
   var ledgers = readTable_(SHEETS.ledgers).rows
     .filter(function (l) { return canAccess_(key, l.id); })
     .sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
-  var data = { role: key.role, ledgers: ledgers.map(strip_) };
+  var data = { apiVersion: API_VERSION, role: key.role, ledgers: ledgers.map(strip_) };
   SAVABLE_LISTS.forEach(function (list) {
     data[list] = readTable_(SHEETS[list]).rows
       .filter(function (r) { return canAccess_(key, r.ledger); })
@@ -249,6 +256,12 @@ function saveList_(req, key) {
   if (SAVABLE_LISTS.indexOf(req.list) < 0) throw new Error('不能儲存的清單：' + req.list);
   var def = SHEETS[req.list];
   var rows = req.rows || [];
+  if (req.list === 'recurring') {
+    // 跨帳本的固定轉帳會寫進另一個帳本，所以這把密鑰必須對那個帳本也有讀寫權限。
+    rows.forEach(function (r) {
+      if (r.toLedger) requireLedger_(key, r.toLedger);
+    });
+  }
 
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -396,8 +409,11 @@ function runRecurringDaily() {
   runRecurring();
 }
 
-/** onlyLedger 有給時只處理那個帳本（App 的「立即產生」用）。回傳新增的筆數。 */
-function runRecurring(onlyLedger) {
+/**
+ * onlyLedger 有給時只處理那個帳本（App 的「立即產生」用），這時也要帶呼叫者的密鑰 key，
+ * 用來確認跨帳本的項目有權限寫進另一個帳本。回傳新增的筆數。
+ */
+function runRecurring(onlyLedger, key) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
@@ -407,12 +423,31 @@ function runRecurring(onlyLedger) {
     var txTable = readTable_(SHEETS.tx);
     var existing = {};
     txTable.rows.forEach(function (r) { existing[r.id] = true; });
+    var ledgerIds = {};
+    readTable_(SHEETS.ledgers).rows.forEach(function (l) { ledgerIds[l.id] = true; });
 
     var width = txTable.header.length;
     var appended = [];
+    var add = function (record) {
+      var blank = [];
+      for (var i = 0; i < width; i++) blank.push('');
+      record.tags = '';
+      record.recorder = '';
+      record.source = '固定收支';
+      record.updatedAt = now;
+      record.syncedAt = now;
+      record.deleted = false;
+      appended.push(toRow_(SHEETS.tx, txTable.colIndex, record, blank));
+    };
+
     recurring.rows.forEach(function (r) {
       if (onlyLedger && r.ledger !== onlyLedger) return;
       if (!r.enabled || !r.startDate || !r.amount || !r.id) return;
+      var cross = Boolean(r.toLedger) && r.toLedger !== r.ledger;
+      if (cross) {
+        if (!ledgerIds[r.toLedger]) return; // 轉入的帳本不存在
+        if (key && !(canAccess_(key, r.toLedger) && key.role === 'edit')) return; // 呼叫者沒有權限寫進那個帳本
+      }
       var until = r.endDate && r.endDate < today ? r.endDate : today;
       var dates = dueDates_(r, until);
       if (!dates.length) return;
@@ -420,16 +455,28 @@ function runRecurring(onlyLedger) {
         var id = 'rec-' + r.id + '-' + date;
         if (existing[id]) return;
         existing[id] = true;
-        var blank = [];
-        for (var i = 0; i < width; i++) blank.push('');
-        appended.push(toRow_(SHEETS.tx, txTable.colIndex, {
+        if (cross) {
+          // 跨帳本：轉出的帳本記一筆支出，轉入的帳本記一筆收入，兩筆互相連動。
+          var inId = id + '-in';
+          add({
+            ledger: r.ledger, id: id, date: date, type: '支出', amount: r.amount,
+            category: r.category, subcategory: r.subcategory, account: r.account, toAccount: '',
+            note: r.name, linkLedger: r.toLedger, linkId: inId, linkAccount: r.toAccount
+          });
+          add({
+            ledger: r.toLedger, id: inId, date: date, type: '收入', amount: r.amount,
+            category: r.toCategory || '成員存入', subcategory: '', account: r.toAccount, toAccount: '',
+            note: r.name, linkLedger: r.ledger, linkId: id, linkAccount: r.account
+          });
+          return;
+        }
+        add({
           ledger: r.ledger, id: id, date: date, type: r.type, amount: r.amount,
           category: r.type === '轉帳' ? '' : r.category,
           subcategory: r.type === '轉帳' ? '' : r.subcategory,
           account: r.account, toAccount: r.type === '轉帳' ? r.toAccount : '',
-          tags: '', note: r.name, recorder: '', source: '固定收支',
-          updatedAt: now, syncedAt: now, deleted: false
-        }, blank));
+          note: r.name
+        });
       });
       recurring.sheet.getRange(r._row, recurring.colIndex.lastRun + 1).setValue(dates[dates.length - 1]);
     });
@@ -632,10 +679,18 @@ function setup() {
   Object.keys(SHEETS).forEach(function (k) {
     var def = SHEETS[k];
     var sh = ss.getSheetByName(def.name) || ss.insertSheet(def.name);
+    var titles = def.cols.map(function (c) { return c[0]; });
     if (sh.getLastRow() === 0) {
-      var titles = def.cols.map(function (c) { return c[0]; });
       sh.getRange(1, 1, 1, titles.length).setValues([titles]).setFontWeight('bold');
       sh.setFrozenRows(1);
+    } else {
+      // 既有的工作表：新版多出來的欄位補在最右邊，原本的資料不動。
+      var header = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+      titles.forEach(function (title) {
+        if (header.indexOf(title) >= 0) return;
+        header.push(title);
+        sh.getRange(1, header.length).setValue(title).setFontWeight('bold');
+      });
     }
   });
 

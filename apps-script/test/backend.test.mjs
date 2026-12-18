@@ -332,3 +332,102 @@ test('固定收支：只處理指定帳本時，不會動到其他帳本', () =>
   assert.equal(env.call({ token, action: 'pull', ledger: 'personal' }).data.rows.length, 0);
   assert.equal(env.call({ token, action: 'pull', ledger: 'family' }).data.rows.length, 1);
 });
+
+// ---- 跨帳本轉帳 ----
+
+test('bootstrap 回報後端版本', () => {
+  const env = makeEnv();
+  env.sandbox.setup();
+  assert.equal(env.call({ token: env.keyFor('擁有者密鑰'), action: 'bootstrap' }).data.apiVersion, 2);
+});
+
+test('setup 會替舊版的工作表補上新欄位，原有資料不變', () => {
+  const env = makeEnv();
+  env.sandbox.setup();
+  const token = env.keyFor('擁有者密鑰');
+  env.call({ token, action: 'push', ledger: 'personal', changes: [tx('a1', { note: '舊資料' })] });
+  // 模擬舊版的 Sheet：把新欄位整欄拿掉
+  for (const [name, count] of [['交易', 3], ['固定收支', 2]]) {
+    env.sheets.get(name).forEach((row) => row.splice(row.length - count, count));
+  }
+  assert.equal(env.sheets.get('交易')[0].includes('連動編號'), false);
+  const broken = env.call({ token, action: 'pull', ledger: 'personal' });
+  assert.equal(broken.ok, false);
+  assert.match(broken.error, /缺少欄位/);
+
+  env.sandbox.setup();
+  assert.deepEqual(env.sheets.get('交易')[0].slice(-3), ['連動帳本', '連動編號', '連動帳戶']);
+  assert.deepEqual(env.sheets.get('固定收支')[0].slice(-2), ['轉入帳本', '轉入分類']);
+  const rows = env.call({ token, action: 'pull', ledger: 'personal' }).data.rows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].note, '舊資料');
+  assert.equal(rows[0].linkId, '');
+  assert.equal(JSON.parse(JSON.stringify(Object.keys(JSON.parse(env.sandbox.PropertiesService.getScriptProperties().getProperty('KEYS'))))).includes(token), true, '密鑰不變');
+});
+
+test('連動欄位可以寫入與讀回', () => {
+  const env = makeEnv();
+  env.sandbox.setup();
+  const token = env.keyFor('擁有者密鑰');
+  env.call({ token, action: 'push', ledger: 'personal', changes: [tx('out1', { category: '家用', account: '銀行', linkLedger: 'family', linkId: 'in1', linkAccount: '現金' })] });
+  env.call({ token, action: 'push', ledger: 'family', changes: [tx('in1', { type: '收入', category: '成員存入', subcategory: '', account: '現金', linkLedger: 'personal', linkId: 'out1', linkAccount: '銀行' })] });
+  const out = env.call({ token, action: 'pull', ledger: 'personal' }).data.rows[0];
+  assert.deepEqual([out.linkLedger, out.linkId, out.linkAccount], ['family', 'in1', '現金']);
+  const familyView = env.call({ token: env.keyFor('家庭唯讀密鑰'), action: 'pull', ledger: 'family' }).data.rows[0];
+  assert.deepEqual([familyView.type, familyView.linkLedger, familyView.linkId], ['收入', 'personal', 'out1']);
+});
+
+test('跨帳本的固定轉帳：兩個帳本各產生一筆並互相連動，不重複', () => {
+  const env = makeEnv();
+  env.sandbox.setup();
+  const token = env.keyFor('擁有者密鑰');
+  const today = localToday();
+  const item = { id: 'c1', name: '每月家用', type: '轉帳', amount: 10000, category: '居家', subcategory: '', account: '銀行', toAccount: '現金', cycle: '每月', day: Number(today.slice(8)), startDate: today, endDate: '', lastRun: '', enabled: true, toLedger: 'family', toCategory: '成員存入' };
+  assert.equal(env.call({ token, action: 'saveList', ledger: 'personal', list: 'recurring', rows: [item] }).ok, true);
+
+  assert.equal(env.sandbox.runRecurring().created, 2);
+  assert.equal(env.sandbox.runRecurring().created, 0);
+  const out = env.call({ token, action: 'pull', ledger: 'personal' }).data.rows;
+  const inn = env.call({ token, action: 'pull', ledger: 'family' }).data.rows;
+  assert.equal(out.length, 1);
+  assert.equal(inn.length, 1);
+  assert.deepEqual([out[0].type, out[0].category, out[0].account, out[0].amount], ['支出', '居家', '銀行', 10000]);
+  assert.deepEqual([inn[0].type, inn[0].category, inn[0].account, inn[0].amount], ['收入', '成員存入', '現金', 10000]);
+  assert.deepEqual([out[0].linkLedger, out[0].linkId, out[0].linkAccount], ['family', inn[0].id, '現金']);
+  assert.deepEqual([inn[0].linkLedger, inn[0].linkId, inn[0].linkAccount], ['personal', out[0].id, '銀行']);
+  assert.equal(out[0].date, today);
+});
+
+test('跨帳本的固定轉帳受權限限制：家庭密鑰不能設定或觸發寫進個人帳本', () => {
+  const env = makeEnv();
+  env.sandbox.setup();
+  const owner = env.keyFor('擁有者密鑰');
+  const family = env.keyFor('家庭編輯密鑰');
+  const today = localToday();
+  const item = { id: 'x1', name: '反向', type: '轉帳', amount: 500, category: '其他', subcategory: '', account: '現金', toAccount: '銀行', cycle: '每月', day: Number(today.slice(8)), startDate: today, endDate: '', lastRun: '', enabled: true, toLedger: 'personal', toCategory: '' };
+
+  // 家庭密鑰不能儲存「轉入個人帳本」的固定收支
+  const refused = env.call({ token: family, action: 'saveList', ledger: 'family', list: 'recurring', rows: [item] });
+  assert.equal(refused.ok, false);
+  assert.equal(env.call({ token: owner, action: 'bootstrap' }).data.recurring.length, 0);
+
+  // 擁有者設定後，家庭密鑰按「立即產生」也不會寫進個人帳本
+  assert.equal(env.call({ token: owner, action: 'saveList', ledger: 'family', list: 'recurring', rows: [item] }).ok, true);
+  assert.equal(env.call({ token: family, action: 'runRecurring', ledger: 'family' }).data.created, 0);
+  assert.equal(env.call({ token: owner, action: 'pull', ledger: 'personal' }).data.rows.length, 0);
+  // 由擁有者或每日觸發器執行才會產生
+  assert.equal(env.call({ token: owner, action: 'runRecurring', ledger: 'family' }).data.created, 2);
+  const personal = env.call({ token: owner, action: 'pull', ledger: 'personal' }).data.rows;
+  assert.deepEqual([personal[0].type, personal[0].category, personal[0].account], ['收入', '成員存入', '銀行']);
+});
+
+test('同帳本的固定轉帳維持原本的行為', () => {
+  const env = makeEnv();
+  env.sandbox.setup();
+  const token = env.keyFor('擁有者密鑰');
+  const today = localToday();
+  env.call({ token, action: 'saveList', ledger: 'personal', list: 'recurring', rows: [{ id: 's1', name: '提款', type: '轉帳', amount: 3000, category: '', subcategory: '', account: '銀行', toAccount: '現金', cycle: '每月', day: Number(today.slice(8)), startDate: today, endDate: '', lastRun: '', enabled: true, toLedger: '', toCategory: '' }] });
+  assert.equal(env.sandbox.runRecurring().created, 1);
+  const row = env.call({ token, action: 'pull', ledger: 'personal' }).data.rows[0];
+  assert.deepEqual([row.type, row.toAccount, row.linkId], ['轉帳', '現金', '']);
+});

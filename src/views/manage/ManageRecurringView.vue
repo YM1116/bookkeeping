@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 固定收支管理：設定後由 Apps Script 每天凌晨自動把到期的項目記進「交易」，不需要開著 App。
-import { reactive, ref, toRef } from 'vue'
+import { computed, reactive, ref, toRef } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useBusy } from '../../composables/useBusy'
 import { useCategoryOptions } from '../../composables/useCategoryOptions'
@@ -16,11 +16,22 @@ type Form = Omit<Recurring, 'ledger' | 'id' | 'lastRun'>
 const blank = (): Form => ({
   name: '', type: '支出', amount: null, category: '', subcategory: '', account: store.accounts[0]?.name ?? '',
   toAccount: '', cycle: '每月', day: Number(today().slice(8)), startDate: today(), endDate: '', enabled: true,
+  toLedger: '', toCategory: '',
 })
 
 const form = reactive<Form>(blank())
 const editingId = ref('')
-const { mainCategories, subcategories } = useCategoryOptions(toRef(form, 'type'), toRef(form, 'category'))
+// 跨帳本的固定轉帳在這個帳本算支出，所以分類選項要用「支出」的。
+const cross = computed(() => form.type === '轉帳' && Boolean(form.toLedger))
+const categoryType = computed(() => (cross.value ? '支出' : form.type))
+const { mainCategories, subcategories } = useCategoryOptions(categoryType, toRef(form, 'category'))
+const DEFAULT_TO_CATEGORY = '成員存入'
+/** 轉入帳戶的選項：同帳本用自己的帳戶，跨帳本用對方帳本的帳戶。 */
+const toAccounts = computed(() => (form.toLedger ? store.accountsOf(form.toLedger) : store.accounts))
+const toCategories = computed(() => {
+  const names = store.categoryNamesOf(form.toLedger, '收入')
+  return names.includes(DEFAULT_TO_CATEGORY) ? names : [DEFAULT_TO_CATEGORY, ...names]
+})
 
 function open(item?: Recurring) {
   Object.assign(form, blank(), item ?? {})
@@ -38,8 +49,9 @@ function submit() {
     if (!form.startDate) throw new Error('請選擇開始日')
     if (form.endDate && form.endDate < form.startDate) throw new Error('結束日不能早於開始日')
     const isTransfer = form.type === '轉帳'
-    if (isTransfer && (!form.toAccount || form.toAccount === form.account)) throw new Error('請選擇不同的轉入帳戶')
-    if (!isTransfer && !form.category) throw new Error('請選擇分類')
+    if (isTransfer && !form.toAccount) throw new Error('請選擇轉入帳戶')
+    if (isTransfer && !cross.value && form.toAccount === form.account) throw new Error('請選擇不同的轉入帳戶')
+    if ((!isTransfer || cross.value) && !form.category) throw new Error('請選擇分類')
     if (form.cycle === '每月' && !(Number(form.day) >= 1 && Number(form.day) <= 31)) throw new Error('「每月幾號」請填 1 到 31')
 
     const previous = store.recurring.find((r) => r.id === editingId.value)
@@ -48,9 +60,11 @@ function submit() {
       ledger: store.ledgerId,
       id: previous?.id ?? crypto.randomUUID(),
       name,
-      category: isTransfer ? '' : form.category,
-      subcategory: isTransfer ? '' : form.subcategory,
+      category: isTransfer && !cross.value ? '' : form.category,
+      subcategory: isTransfer && !cross.value ? '' : form.subcategory,
       toAccount: isTransfer ? form.toAccount : '',
+      toLedger: cross.value ? form.toLedger : '',
+      toCategory: cross.value ? form.toCategory || DEFAULT_TO_CATEGORY : '',
       day: form.cycle === '每月' ? Number(form.day) : null,
       lastRun: previous?.lastRun ?? '',
     }
@@ -86,6 +100,9 @@ function schedule(r: Recurring): string {
 }
 
 function describe(r: Recurring): string {
+  if (r.type === '轉帳' && r.toLedger) {
+    return `跨帳本 ${money(r.amount ?? 0)} 元　${r.account} → ${store.ledgerName(r.toLedger)}・${r.toAccount}（本帳本記為支出：${r.category}）`
+  }
   const what = r.type === '轉帳' ? `${r.account} → ${r.toAccount}` : `${r.subcategory ? `${r.category}・${r.subcategory}` : r.category}　${r.account}`
   return `${r.type} ${money(r.amount ?? 0)} 元　${what}`
 }
@@ -135,16 +152,23 @@ function describe(r: Recurring): string {
         <label class="field wide"><span>名稱（會成為紀錄的備註）</span><input v-model="form.name" class="input" placeholder="例如：房租" /></label>
         <label class="field">
           <span>類型</span>
-          <select v-model="form.type" class="input" @change="((form.category = ''), (form.subcategory = ''))">
+          <select v-model="form.type" class="input" @change="((form.category = ''), (form.subcategory = ''), (form.toLedger = ''), (form.toAccount = ''))">
             <option>支出</option>
             <option>收入</option>
             <option>轉帳</option>
           </select>
         </label>
         <label class="field"><span>金額</span><input v-model.number="form.amount" class="input" type="number" inputmode="numeric" min="1" /></label>
-        <template v-if="form.type !== '轉帳'">
+        <label v-if="form.type === '轉帳' && store.crossLedgers.length" class="field wide">
+          <span>轉到哪個帳本</span>
+          <select v-model="form.toLedger" class="input" @change="((form.toAccount = ''), (form.category = ''), (form.subcategory = ''))">
+            <option value="">同一個帳本（{{ store.currentLedger?.name }}）</option>
+            <option v-for="ledger in store.crossLedgers" :key="ledger.id" :value="ledger.id">{{ ledger.name }}（兩個帳本各記一筆）</option>
+          </select>
+        </label>
+        <template v-if="form.type !== '轉帳' || cross">
           <label class="field">
-            <span>分類</span>
+            <span>{{ cross ? '本帳本的支出分類' : '分類' }}</span>
             <select v-model="form.category" class="input" @change="form.subcategory = ''">
               <option value="">請選擇</option>
               <option v-for="name in mainCategories" :key="name">{{ name }}</option>
@@ -168,7 +192,13 @@ function describe(r: Recurring): string {
           <span>轉入帳戶</span>
           <select v-model="form.toAccount" class="input">
             <option value="">請選擇</option>
-            <option v-for="a in store.accounts" :key="a.id" :disabled="a.name === form.account">{{ a.name }}</option>
+            <option v-for="a in toAccounts" :key="a.id" :disabled="!cross && a.name === form.account">{{ a.name }}</option>
+          </select>
+        </label>
+        <label v-if="cross" class="field wide">
+          <span>在「{{ store.ledgerName(form.toLedger) }}」算收入，分類</span>
+          <select v-model="form.toCategory" class="input">
+            <option v-for="name in toCategories" :key="name">{{ name }}</option>
           </select>
         </label>
         <label class="field">
