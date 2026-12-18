@@ -39,17 +39,19 @@ const accounts = computed(() => {
 </template>
 
 <style scoped>
-/* 未選中：類型顏色的外框加很淡的底色。選中：整顆填滿類型的顏色，跟分類選中時「填滿」的做法一致。 */
+/* 顏色刻意調淡：用 color-mix 把類型的顏色跟底色混在一起，數字是類型顏色所佔的比例。
+   未選中：淡色外框加幾乎看不出來的底色。選中：外框換成完整的顏色，底色填上柔和的同色。
+   文字一律用一般的文字顏色，淺色與深色模式下對比都足夠。 */
 .chip.account {
-  border: 1.5px solid var(--kind);
-  background: color-mix(in srgb, var(--kind) 12%, var(--surface));
+  border: 1.5px solid color-mix(in srgb, var(--kind) 45%, var(--surface));
+  background: color-mix(in srgb, var(--kind) 6%, var(--surface));
   color: var(--text);
 }
 
 .chip.account.active {
-  background: var(--kind);
-  /* 這四個底色搭配深色文字的對比都足夠；白字在綠與橘上會看不清楚。 */
-  color: #0b0b0b;
+  border-color: var(--kind);
+  background: color-mix(in srgb, var(--kind) 32%, var(--surface));
+  color: var(--text);
   font-weight: 600;
 }
 </style>
